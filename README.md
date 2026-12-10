@@ -5,7 +5,7 @@ your own scripts into plain YAML files, one file per resource. You commit
 the result, and your GitOps tool (Flux, Argo CD, ...) applies exactly these
 files. This is the
 [Rendered Manifests Pattern](https://akuity.io/blog/the-rendered-manifests-pattern),
-described by Akuity, the company of the creators of Argo.
+described by Akuity, founded by the creators of Argo.
 
 kubermp calls `helm template` and `kustomize build`, and normalizes the
 result with [kubenorm](https://github.com/guettli/kubenorm).
@@ -22,9 +22,6 @@ result with [kubenorm](https://github.com/guettli/kubenorm).
 - Charts that check `.Capabilities.APIVersions` see the CRDs of the other
   components, without access to a cluster.
 - Components render in parallel, and every chart version is downloaded once.
-- Deleted resources disappear from the output.
-- `kubermp render --check` in CI fails if the committed files are not up to
-  date.
 
 ## Install
 
@@ -113,33 +110,39 @@ of the component.
 | `helm.chart`, `helm.version` | Chart and exact version (required for a repository) |
 | `helm.release` | Release name, default: the name of the component |
 | `helm.values` | Values files |
-| `helm.args` | More arguments for `helm template`, e.g. `[--include-crds]` |
+| `helm.args` | More arguments for `helm template`, e.g. `[--include-crds]`. kubermp passes `--skip-tests` |
 | `kustomize` | Directory for `kustomize build` |
 | `manifests` | Static YAML files and directories (recursive, `*.yaml`, `*.yml`) |
 | `command` | Command that writes YAML to stdout |
 | `postRender` | Command that reads the YAML on stdin and writes the changed YAML to stdout |
-| `postRenderKustomize` | A kustomization file without `resources`, e.g. with `patches`. kubermp adds the YAML as its resource and runs `kustomize build` |
+| `postRenderKustomize` | A kustomization file without `resources`, e.g. with `patches`. kubermp adds the YAML as its resource and runs `kustomize build`. Patch files next to it can be referenced |
 | `extends` | Name of a top-level component that this component extends |
 
 Top-level components are rendered only for the clusters that list them. A
 component of a cluster extends the top-level component of the same name, or
 the one named by `extends`: `helm.values` and `helm.args` are appended,
-other fields replace the top-level value. With `extends`, one chart can be
-used several times in a cluster, for example with another `helm.release`.
+other fields replace the top-level value, and a source of another type is
+added. With `extends`, one chart can be used several times in a cluster,
+for example with another `helm.release`.
 
 Per cluster, `kubeVersion` is passed to `helm template --kube-version`, and
 `apiVersions` are added to `--api-versions`, for APIs that no rendered CRD
 provides.
 
 Paths are relative to the config file, and commands run in its directory.
-`$(cluster)` in a path or argument is replaced by the name of the cluster.
+`$(cluster)` in a path, argument, `namespace` or `helm.release` is replaced
+by the name of the cluster.
 Commands get the environment variables `KUBERMP_CLUSTER`,
 `KUBERMP_COMPONENT`, `KUBERMP_NAMESPACE`, `KUBERMP_KUBE_VERSION`,
 `KUBERMP_API_VERSIONS` and `KUBERMP_CACHE_DIR`.
 
-`kubenorm.config` lists [kubenorm config files](https://github.com/guettli/kubenorm#config)
-with your own rules, for example to skip resources or to set annotations.
-`kubenorm.skipOwned: true` drops resources with an ownerReference.
+kubenorm drops some resources, for example Pods and Events. kubermp prints
+every dropped resource. `kubenorm.config` lists
+[kubenorm config files](https://github.com/guettli/kubenorm#config) with
+your own rules, for example to skip resources, to set annotations, or to
+declare the kinds of a CRD that no component renders as cluster-scoped
+(`clusterScopedResources`). `kubenorm.skipOwned: true` drops resources with
+an ownerReference and resources that Kubernetes creates itself.
 
 ## Checks
 
@@ -148,12 +151,15 @@ A render fails, and writes nothing, if
 - two components render the same resource,
 - a component renders no resources: an empty directory would make the
   GitOps tool delete what it applied before,
-- a component renders a `Secret`, unless `allowSecrets: true` is set.
+- a component renders a `Secret`, unless `allowSecrets: true` is set,
+- a component renders a SOPS-encrypted file: normalizing it would break it.
 
 kubermp replaces only directories in which every file was written by
 kubermp (they start with `# Rendered by kubermp`). Your own files can live
 in other directories below `outDir`, for example `zz_rendered/prod/flux-system/`.
-Before the first render, delete the output of an earlier tool.
+Before the first render, delete the output of an earlier tool. Use one
+config per `outDir`: a render removes the clusters that its config does not
+list.
 
 ## CRDs
 

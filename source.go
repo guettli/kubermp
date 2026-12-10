@@ -3,13 +3,18 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // unitEnv describes the unit that a source is rendered for.
@@ -102,7 +107,9 @@ func renderHelm(ctx context.Context, env unitEnv, c Component) ([]byte, error) {
 		release = env.component
 	}
 
-	args := []string{"template", release, chart}
+	// Test hooks are not part of the desired state; --skip-tests=false in
+	// helm.args brings them back.
+	args := []string{"template", release, chart, "--skip-tests"}
 
 	if c.Namespace != "" {
 		args = append(args, "--namespace", c.Namespace)
@@ -126,25 +133,95 @@ func renderHelm(ctx context.Context, env unitEnv, c Component) ([]byte, error) {
 }
 
 // postRenderKustomize builds the kustomization file with the rendered YAML
-// as its only resource.
+// as its only resource. The files next to it are copied, so it can
+// reference patch files.
 func postRenderKustomize(ctx context.Context, env unitEnv, c Component, stream []byte) ([]byte, error) {
-	patch, err := os.ReadFile(abs(env.baseDir, c.PostRenderKustomize))
+	file := abs(env.baseDir, c.PostRenderKustomize)
+
+	out, err := buildPostRenderKustomize(ctx, env, c, file, stream)
 	if err != nil {
-		return nil, fmt.Errorf("postRenderKustomize: %w", err)
+		return nil, fmt.Errorf("postRenderKustomize %s: %w", c.PostRenderKustomize, err)
 	}
+
+	return out, nil
+}
+
+const renderedFile = "kubermp-rendered.yaml"
+
+// copySiblings copies the regular files of src (not its subdirectories)
+// to dst.
+func copySiblings(src, dst string) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err //nolint:wrapcheck // wrapped by the caller
+	}
+
+	for _, e := range entries {
+		if !e.Type().IsRegular() {
+			continue
+		}
+
+		data, err := os.ReadFile(filepath.Join(src, e.Name()))
+		if err != nil {
+			return err //nolint:wrapcheck // wrapped by the caller
+		}
+
+		err = os.WriteFile(filepath.Join(dst, e.Name()), data, 0o600) //nolint:gosec // e.Name() is a plain file name from ReadDir
+		if err != nil {
+			return err //nolint:wrapcheck // wrapped by the caller
+		}
+	}
+
+	return nil
+}
+
+func buildPostRenderKustomize(ctx context.Context, env unitEnv, c Component, file string, stream []byte) ([]byte, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // wrapped by the caller
+	}
+
+	var kustomization map[string]any
+
+	err = yaml.Unmarshal(data, &kustomization)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // wrapped by the caller
+	}
+
+	if kustomization == nil {
+		kustomization = map[string]any{}
+	}
+
+	if _, ok := kustomization["resources"]; ok {
+		return nil, errors.New("must not set resources: kubermp adds the rendered YAML as the only resource")
+	}
+
+	kustomization["resources"] = []string{renderedFile}
 
 	dir, err := os.MkdirTemp("", "kubermp-kustomize-")
 	if err != nil {
-		return nil, fmt.Errorf("postRenderKustomize: %w", err)
+		return nil, err //nolint:wrapcheck // wrapped by the caller
 	}
 	defer os.RemoveAll(dir)
 
-	kustomization := append([]byte("resources:\n  - rendered.yaml\n"), patch...)
+	err = copySiblings(filepath.Dir(file), dir)
+	if err != nil {
+		return nil, err
+	}
 
-	for name, data := range map[string][]byte{"rendered.yaml": stream, "kustomization.yaml": kustomization} {
-		err = os.WriteFile(filepath.Join(dir, name), data, 0o600)
+	data, err = yaml.Marshal(kustomization)
+	if err != nil {
+		return nil, err //nolint:wrapcheck // wrapped by the caller
+	}
+
+	for _, name := range []string{"kustomization.yml", "Kustomization"} {
+		_ = os.Remove(filepath.Join(dir, name))
+	}
+
+	for name, content := range map[string][]byte{renderedFile: stream, "kustomization.yaml": data} {
+		err = os.WriteFile(filepath.Join(dir, name), content, 0o600)
 		if err != nil {
-			return nil, fmt.Errorf("postRenderKustomize: %w", err)
+			return nil, err //nolint:wrapcheck // wrapped by the caller
 		}
 	}
 
@@ -230,6 +307,11 @@ func joinDocuments(docs [][]byte) []byte {
 func runCommand(ctx context.Context, env unitEnv, c Component, stdin []byte, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = env.baseDir
+	// Kill the children of a script too, and do not wait long for them to
+	// close stdout: a failed component should stop the render at once.
+	killProcessGroup(cmd)
+	cmd.WaitDelay = 5 * time.Second
+
 	cmd.Env = append(os.Environ(),
 		"KUBERMP_CLUSTER="+env.cluster,
 		"KUBERMP_COMPONENT="+env.component,
@@ -250,7 +332,7 @@ func runCommand(ctx context.Context, env unitEnv, c Component, stdin []byte, nam
 
 	err := cmd.Run()
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w\n%s", name, strings.Join(shortArgs(args), " "), err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("%s: %w\n%s", quoteCommand(name, shortArgs(args)), err, strings.TrimSpace(stderr.String()))
 	}
 
 	if stderr.Len() > 0 && env.warn != nil {
@@ -258,6 +340,22 @@ func runCommand(ctx context.Context, env unitEnv, c Component, stdin []byte, nam
 	}
 
 	return stdout.Bytes(), nil
+}
+
+// quoteCommand returns the command line for error messages.
+func quoteCommand(name string, args []string) string {
+	quoted := make([]string, 0, 1+len(args))
+	quoted = append(quoted, name)
+
+	for _, a := range args {
+		if a == "" || strings.ContainsAny(a, " \t\n'\"\\$;&|<>*?()") {
+			a = strconv.Quote(a)
+		}
+
+		quoted = append(quoted, a)
+	}
+
+	return strings.Join(quoted, " ")
 }
 
 // shortArgs replaces the value of --api-versions, which can be hundreds of

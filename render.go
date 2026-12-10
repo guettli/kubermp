@@ -372,7 +372,12 @@ func (r *renderer) normalizeCluster(cluster string, units []*unit, crds map[stri
 		opts := *withCRDs
 		opts.AddNamespaceIfMissing = u.component.Namespace
 
-		kept, err := opts.Process(u.raw)
+		kept, skipped, err := opts.ProcessSkipped(u.raw)
+		if err != nil {
+			return nil, fmt.Errorf("cluster %q, component %q: %w", cluster, u.name, err)
+		}
+
+		err = r.reportSkipped(u, skipped)
 		if err != nil {
 			return nil, fmt.Errorf("cluster %q, component %q: %w", cluster, u.name, err)
 		}
@@ -404,6 +409,23 @@ func (r *renderer) normalizeCluster(cluster string, units []*unit, crds map[stri
 	}
 
 	return result, nil
+}
+
+// reportSkipped prints the resources that kubenorm drops (Pods, Events,
+// skip rules of the config, ...): they are missing in the output, so the
+// GitOps tool would delete them. SOPS-encrypted documents are an error:
+// normalizing them would break their MAC.
+func (r *renderer) reportSkipped(u *unit, skipped []normalize.Skipped) error {
+	for _, s := range skipped {
+		res := s.Resource
+		if res.SOPSEncrypted {
+			return fmt.Errorf("%s is SOPS-encrypted: kubermp cannot normalize it; apply encrypted files from outside the output directory", res.RelPath())
+		}
+
+		r.warn(u.cluster+"/"+u.name, "skipped "+res.RelPath()+": "+s.String())
+	}
+
+	return nil
 }
 
 // checkResources rejects an empty component (an empty directory would make

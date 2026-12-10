@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 var update = flag.Bool("update", false, "update testdata/golden")
@@ -254,7 +255,7 @@ func writeFile(t *testing.T, path, content string) {
 		t.Fatal(err)
 	}
 
-	err = os.WriteFile(path, []byte(content), 0o600)
+	err = os.WriteFile(path, []byte(content), 0o600) //nolint:gosec // test helper
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,5 +454,135 @@ metadata: {name: kept, namespace: d}
 	got := readFiles(t, filepath.Join(dir, "zz_rendered"))
 	if len(got) != 1 || got["a/k/d/ConfigMap/kept.yaml"] == "" {
 		t.Fatalf("got %v", slices.Sorted(maps.Keys(got)))
+	}
+}
+
+func TestRender_SkippedResources(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	dir := filepath.Dir(cfg)
+	writeFile(t, cfg, "clusters:\n  a:\n    components:\n      k:\n        manifests: [m.yaml]\n")
+	writeFile(t, filepath.Join(dir, "m.yaml"), `apiVersion: v1
+kind: Pod
+metadata: {name: p, namespace: d}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: kept, namespace: d}
+`)
+
+	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 0 || !strings.Contains(output, "a/k: skipped d/Pod/p.yaml") {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	writeFile(t, filepath.Join(dir, "m.yaml"), `apiVersion: v1
+kind: Secret
+metadata: {name: s, namespace: d}
+data:
+  k: ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]
+sops:
+  mac: ENC[AES256_GCM,data:x,iv:y,tag:z,type:str]
+  version: 3.9.0
+`)
+
+	code, output = runKubermp(t, "render", "-c", cfg)
+	if code != 2 || !strings.Contains(output, "SOPS-encrypted") {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+}
+
+func TestRender_PostRenderKustomize(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	dir := filepath.Dir(cfg)
+	writeFile(t, cfg, "clusters:\n  a:\n    components:\n      k:\n        manifests: [m.yaml]\n        postRenderKustomize: patches/kustomization.yaml\n")
+	writeFile(t, filepath.Join(dir, "m.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c, namespace: d}\ndata: {k: old}\n")
+	// A leading "---" and a patch in a file next to the kustomization.
+	writeFile(t, filepath.Join(dir, "patches/kustomization.yaml"), "---\npatches:\n  - path: patch.yaml\n")
+	writeFile(t, filepath.Join(dir, "patches/patch.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c, namespace: d}\ndata: {k: new}\n")
+
+	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	data, err := os.ReadFile(filepath.Join(dir, "zz_rendered/a/k/d/ConfigMap/c.yaml"))
+	if err != nil || !strings.Contains(string(data), "k: new") {
+		t.Fatalf("%v: %s", err, data)
+	}
+
+	writeFile(t, filepath.Join(dir, "patches/kustomization.yaml"), "resources: [x.yaml]\n")
+
+	code, output = runKubermp(t, "render", "-c", cfg)
+	if code != 2 || !strings.Contains(output, "postRenderKustomize patches/kustomization.yaml: must not set resources") {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+}
+
+// A failed component stops the render, also if another one runs a long
+// child process.
+func TestRender_FailsFast(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	writeFile(t, cfg, `
+clusters:
+  a:
+    components:
+      slow:
+        command: [sh, -c, "sleep 60; true"]
+      broken:
+        command: [sh, -c, "sleep 0.2; exit 1"]
+`)
+
+	start := time.Now()
+
+	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 2 || time.Since(start) > 20*time.Second {
+		t.Fatalf("exit %d after %s: %s", code, time.Since(start), output)
+	}
+}
+
+// Leftovers of an interrupted render, a .DS_Store and CRLF line endings
+// (git on Windows) do not get in the way.
+func TestRender_Robust(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	out := filepath.Join(filepath.Dir(cfg), "zz_rendered")
+
+	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	writeFile(t, filepath.Join(out, ".kubermp-123/new/a/x.yaml"), "x\n")
+	writeFile(t, filepath.Join(out, "a/app/.DS_Store"), "x")
+
+	deployment := filepath.Join(out, "a/app/demo/apps_Deployment/app.yaml")
+
+	data, err := os.ReadFile(deployment)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, deployment, strings.ReplaceAll(string(data), "\n", "\r\n"))
+
+	code, output = runKubermp(t, "render", "-c", cfg, "--check")
+	if code != 0 {
+		t.Fatalf("check: exit %d: %s", code, output)
+	}
+
+	code, output = runKubermp(t, "render", "-c", cfg)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	_, err = os.Stat(filepath.Join(out, ".kubermp-123"))
+	if err == nil {
+		t.Fatal("leftover was not removed")
 	}
 }

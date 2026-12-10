@@ -115,6 +115,7 @@ jobs:
           # outside the checkout: files in it would mark the version +dirty.
           dist=$RUNNER_TEMP/dist
           mkdir -p "$dist"
+          export CGO_ENABLED=0 # static binaries, also for Alpine (musl)
           GOOS=linux   GOARCH=amd64 go build -trimpath -o "$dist/kubermp-linux-amd64"   .
           GOOS=linux   GOARCH=arm64 go build -trimpath -o "$dist/kubermp-linux-arm64"   .
           GOOS=darwin  GOARCH=amd64 go build -trimpath -o "$dist/kubermp-darwin-amd64"  .

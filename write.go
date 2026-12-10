@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/guettli/kubenorm/normalize"
 )
@@ -84,16 +86,23 @@ func isHidden(name string) bool {
 // removes only directories whose files all start with it.
 const headerPrefix = "Rendered by kubermp"
 
+// tmpPrefix starts the names of the temporary directories in outDir.
+const tmpPrefix = ".kubermp-"
+
 // write replaces the directory of every rendered component and removes
 // stale directories. The new files are written to a temporary directory
-// first, so an error leaves the last render as it is.
+// first, so an error while writing leaves the last render as it is. Then
+// each component is swapped on its own: the old directory is moved aside,
+// the new one moved into place, the old one removed.
 func write(outDir string, result map[string]normalize.Rendered, stale []string) error {
 	err := os.MkdirAll(outDir, 0o755)
 	if err != nil {
 		return fmt.Errorf("create output directory: %w", err)
 	}
 
-	tmp, err := os.MkdirTemp(outDir, ".kubermp-")
+	removeLeftovers(outDir)
+
+	tmp, err := os.MkdirTemp(outDir, tmpPrefix)
 	if err != nil {
 		return fmt.Errorf("create temporary directory: %w", err)
 	}
@@ -102,39 +111,64 @@ func write(outDir string, result map[string]normalize.Rendered, stale []string) 
 	dirs := slices.Sorted(maps.Keys(result))
 
 	for _, d := range dirs {
-		err := result[d].WriteDir(filepath.Join(tmp, d))
+		err := result[d].WriteDir(filepath.Join(tmp, "new", d))
 		if err != nil {
 			return fmt.Errorf("write %s: %w", d, err)
 		}
 	}
 
-	for _, d := range append(slices.Clone(dirs), stale...) {
-		err := os.RemoveAll(filepath.Join(outDir, d))
+	for i, d := range dirs {
+		err := swap(filepath.Join(tmp, "new", d), filepath.Join(outDir, d), filepath.Join(tmp, "old", strconv.Itoa(i)))
 		if err != nil {
-			return fmt.Errorf("remove last render: %w", err)
+			return err
 		}
 	}
 
-	for _, d := range dirs {
-		src := filepath.Join(tmp, d)
-
-		_, err := os.Stat(src)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue // the component renders nothing
-		}
-
-		err = os.MkdirAll(filepath.Dir(filepath.Join(outDir, d)), 0o755)
+	for _, d := range stale {
+		err := os.RemoveAll(filepath.Join(outDir, d))
 		if err != nil {
-			return fmt.Errorf("create output directory: %w", err)
-		}
-
-		err = os.Rename(src, filepath.Join(outDir, d))
-		if err != nil {
-			return fmt.Errorf("move %s into place: %w", d, err)
+			return fmt.Errorf("remove %s: %w", d, err)
 		}
 	}
 
 	return nil
+}
+
+// swap moves the directory src to dst. An existing dst is moved to old
+// first.
+func swap(src, dst, old string) error {
+	err := os.MkdirAll(filepath.Dir(old), 0o755)
+	if err != nil {
+		return fmt.Errorf("create temporary directory: %w", err)
+	}
+
+	err = os.Rename(dst, old)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("move last render aside: %w", err)
+	}
+
+	err = os.MkdirAll(filepath.Dir(dst), 0o755)
+	if err != nil {
+		return fmt.Errorf("create output directory: %w", err)
+	}
+
+	err = os.Rename(src, dst)
+	if err != nil {
+		return fmt.Errorf("move new render into place: %w", err)
+	}
+
+	return nil
+}
+
+// removeLeftovers removes temporary directories of an interrupted render.
+func removeLeftovers(outDir string) {
+	entries, _ := os.ReadDir(outDir)
+
+	for _, e := range entries {
+		if e.IsDir() && strings.HasPrefix(e.Name(), tmpPrefix) {
+			_ = os.RemoveAll(filepath.Join(outDir, e.Name()))
+		}
+	}
 }
 
 // checkRenderedByKubermp protects files that kubermp did not write: every
@@ -146,12 +180,12 @@ func checkRenderedByKubermp(outDir string, dirs []string) error {
 		root := os.DirFS(dir)
 
 		err := fs.WalkDir(root, ".", func(p string, e fs.DirEntry, err error) error {
-			if err != nil || e.IsDir() {
+			if err != nil || e.IsDir() || e.Name() == dsStore {
 				return err
 			}
 
 			if !isKubermpFile(root, p, e) {
-				return fmt.Errorf("refusing to replace %s: %s was not written by kubermp; move your own files out of %s", dir, filepath.Join(dir, p), outDir)
+				return fmt.Errorf("refusing to replace %s: %s was not written by kubermp; move it to a directory that is not a cluster or component", d, filepath.Join(d, p))
 			}
 
 			return nil
@@ -164,6 +198,9 @@ func checkRenderedByKubermp(outDir string, dirs []string) error {
 	return nil
 }
 
+// dsStore is written by the macOS Finder; it does not protect a directory.
+const dsStore = ".DS_Store"
+
 // yamlExt is the extension of the files kubenorm writes.
 const yamlExt = ".yaml"
 
@@ -174,7 +211,7 @@ func writtenByKubermp(dir string) bool {
 	found := false
 
 	err := fs.WalkDir(root, ".", func(p string, e fs.DirEntry, err error) error {
-		if err != nil || e.IsDir() {
+		if err != nil || e.IsDir() || e.Name() == dsStore {
 			return err
 		}
 
@@ -230,7 +267,7 @@ func check(outDir string, result map[string]normalize.Rendered, stale []string, 
 			switch {
 			case !ok:
 				diffs = append(diffs, "missing: "+filepath.Join(d, rel))
-			case !bytes.Equal(old, want[rel]):
+			case !bytes.Equal(bytes.ReplaceAll(old, []byte("\r\n"), []byte("\n")), want[rel]):
 				diffs = append(diffs, "changed: "+filepath.Join(d, rel))
 			}
 		}
@@ -265,7 +302,7 @@ func readTree(dir string) (map[string][]byte, error) {
 	root := os.DirFS(dir)
 
 	err := fs.WalkDir(root, ".", func(p string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+		if err != nil || d.IsDir() || d.Name() == dsStore {
 			return err
 		}
 

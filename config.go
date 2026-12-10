@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -10,7 +11,7 @@ import (
 	"slices"
 	"strings"
 
-	"sigs.k8s.io/yaml"
+	"go.yaml.in/yaml/v3"
 )
 
 const defaultOutDir = "zz_rendered"
@@ -21,45 +22,45 @@ const maxExtends = 10
 // Config is the content of kubermp.yaml.
 type Config struct {
 	// OutDir receives one directory per cluster, relative to the config file.
-	OutDir string `json:"outDir,omitempty"`
+	OutDir string `yaml:"outDir,omitempty"`
 
 	// AllowSecrets allows core/v1 Secrets in the output. They hold
 	// credentials, which do not belong in git.
-	AllowSecrets bool `json:"allowSecrets,omitempty"`
+	AllowSecrets bool `yaml:"allowSecrets,omitempty"`
 
 	// Kubenorm holds the options of the normalization.
-	Kubenorm KubenormConfig `json:"kubenorm,omitzero"`
+	Kubenorm KubenormConfig `yaml:"kubenorm,omitempty"`
 
 	// Components can be used by several clusters.
-	Components map[string]Component `json:"components,omitempty"`
+	Components map[string]Component `yaml:"components,omitempty"`
 
 	// Clusters maps the cluster name to its components.
-	Clusters map[string]Cluster `json:"clusters"`
+	Clusters map[string]Cluster `yaml:"clusters"`
 }
 
 // KubenormConfig holds the options of kubenorm.
 type KubenormConfig struct {
 	// Config are kubenorm config files, merged with the common config of
 	// kubenorm.
-	Config []string `json:"config,omitempty"`
+	Config []string `yaml:"config,omitempty"`
 
 	// SkipOwned drops resources with an ownerReference.
-	SkipOwned bool `json:"skipOwned,omitempty"`
+	SkipOwned bool `yaml:"skipOwned,omitempty"`
 }
 
 // Cluster is one target cluster.
 type Cluster struct {
 	// KubeVersion is passed to helm template --kube-version.
-	KubeVersion string `json:"kubeVersion,omitempty"`
+	KubeVersion string `yaml:"kubeVersion,omitempty"`
 
 	// APIVersions are passed to helm template --api-versions, in addition to
 	// the API versions of the rendered CRDs. Use it for APIs that no
 	// rendered CRD provides (aggregated APIs, CRDs installed by others).
-	APIVersions []string `json:"apiVersions,omitempty"`
+	APIVersions []string `yaml:"apiVersions,omitempty"`
 
 	// Components maps the name of a component to its settings. An entry
 	// with the name of a top-level component extends it, see merge.
-	Components map[string]Component `json:"components"`
+	Components map[string]Component `yaml:"components"`
 }
 
 // Component is one unit of rendering. Its sources are rendered, their
@@ -68,50 +69,50 @@ type Cluster struct {
 type Component struct {
 	// Extends names a top-level component that this one extends, like a
 	// cluster component extends the top-level component of the same name.
-	Extends string `json:"extends,omitempty"`
+	Extends string `yaml:"extends,omitempty"`
 
 	// Namespace is passed to helm template --namespace and set on
 	// namespaced resources without namespace.
-	Namespace string `json:"namespace,omitempty"`
+	Namespace string `yaml:"namespace,omitempty"`
 
-	Helm      *HelmSource `json:"helm,omitempty"`
-	Kustomize string      `json:"kustomize,omitempty"`
-	Manifests []string    `json:"manifests,omitempty"`
-	Command   []string    `json:"command,omitempty"`
+	Helm      *HelmSource `yaml:"helm,omitempty"`
+	Kustomize string      `yaml:"kustomize,omitempty"`
+	Manifests []string    `yaml:"manifests,omitempty"`
+	Command   []string    `yaml:"command,omitempty"`
 
 	// PostRender is a command that reads the rendered YAML on stdin and
 	// writes the changed YAML to stdout.
-	PostRender []string `json:"postRender,omitempty"`
+	PostRender []string `yaml:"postRender,omitempty"`
 
 	// PostRenderKustomize is a kustomization file without resources:
 	// kubermp adds the rendered YAML as its resource and runs kustomize
 	// build, for patches that a chart has no value for. Runs after
 	// PostRender.
-	PostRenderKustomize string `json:"postRenderKustomize,omitempty"`
+	PostRenderKustomize string `yaml:"postRenderKustomize,omitempty"`
 }
 
 // HelmSource renders a Helm chart with helm template.
 type HelmSource struct {
 	// Repo is the URL of a chart repository, or oci://registry/path. Empty:
 	// Chart is a local directory or .tgz.
-	Repo    string `json:"repo,omitempty"`
-	Chart   string `json:"chart,omitempty"`
-	Version string `json:"version,omitempty"`
+	Repo    string `yaml:"repo,omitempty"`
+	Chart   string `yaml:"chart,omitempty"`
+	Version string `yaml:"version,omitempty"`
 
 	// Release defaults to the name of the component.
-	Release string `json:"release,omitempty"`
+	Release string `yaml:"release,omitempty"`
 
-	Values []string `json:"values,omitempty"`
+	Values []string `yaml:"values,omitempty"`
 
 	// Args are passed to helm template, e.g. ["--include-crds"].
-	Args []string `json:"args,omitempty"`
+	Args []string `yaml:"args,omitempty"`
 }
 
 var (
 	nameRegex = regexp.MustCompile(`^[a-z0-9]([-a-z0-9._]*[a-z0-9])?$`)
 	// versionRegex accepts exact versions only: a range would be resolved
 	// once and then served from the cache forever.
-	versionRegex = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+){0,2}([-+][0-9A-Za-z.+-]+)?$`)
+	versionRegex = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$`)
 )
 
 const nameRule = "lowercase letters, digits, '-', '.', '_'"
@@ -125,7 +126,11 @@ func loadConfig(path string) (*Config, error) {
 
 	var cfg Config
 
-	err = yaml.UnmarshalStrict(data, &cfg)
+	// YAML 1.2: "no", "y" and "1.10" stay strings.
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+
+	err = dec.Decode(&cfg)
 	if err != nil {
 		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
@@ -183,11 +188,15 @@ func (c *Config) unusedComponents() []string {
 	var mark func(name string, comp Component, depth int)
 
 	mark = func(name string, comp Component, depth int) {
-		used[name] = true
-
 		if comp.Extends != "" && depth < maxExtends {
+			// extends wins over the top-level component of the same name.
+			used[comp.Extends] = true
 			mark(comp.Extends, c.Components[comp.Extends], depth+1)
+
+			return
 		}
+
+		used[name] = true
 	}
 
 	for _, cl := range c.Clusters {
@@ -319,7 +328,8 @@ func setIfNotEmpty(dst *string, src string) {
 	}
 }
 
-// expandCluster replaces $(cluster) in all paths of c.
+// expandCluster replaces $(cluster) in the paths, arguments, namespace and
+// release of c.
 func expandCluster(c Component, cluster string) Component {
 	r := strings.NewReplacer("$(cluster)", cluster)
 	all := func(list []string) []string {
@@ -335,6 +345,7 @@ func expandCluster(c Component, cluster string) Component {
 		return out
 	}
 
+	c.Namespace = r.Replace(c.Namespace)
 	c.Kustomize = r.Replace(c.Kustomize)
 	c.Manifests = all(c.Manifests)
 	c.Command = all(c.Command)
@@ -344,6 +355,7 @@ func expandCluster(c Component, cluster string) Component {
 	if c.Helm != nil {
 		h := *c.Helm
 		h.Chart = r.Replace(h.Chart)
+		h.Release = r.Replace(h.Release)
 		h.Values = all(h.Values)
 		h.Args = all(h.Args)
 		c.Helm = &h
@@ -378,6 +390,10 @@ func (c Component) validate() error {
 	}
 
 	if c.Helm.Repo == "" {
+		if c.Helm.Version != "" {
+			return errors.New("helm.version needs helm.repo: a local chart has its version in Chart.yaml")
+		}
+
 		return nil
 	}
 

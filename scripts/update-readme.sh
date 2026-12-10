@@ -39,4 +39,4 @@ BEGIN {
 }
 ' README.md >"$output_file"
 
-mv "$output_file" README.md
+cat "$output_file" >README.md
