@@ -5,32 +5,24 @@ your own scripts into plain YAML files, one file per resource. You commit
 the result, and your GitOps tool (Flux, Argo CD, ...) applies exactly these
 files. This is the
 [Rendered Manifests Pattern](https://akuity.io/blog/the-rendered-manifests-pattern),
-described by Akuity, the creators of Argo.
+described by Akuity, the company of the creators of Argo.
 
-kubermp uses [kubenorm](https://github.com/guettli/kubenorm) to normalize
-the output, `helm` to render charts and `kustomize` to build
-kustomizations.
+kubermp calls `helm template` and `kustomize build`, and normalizes the
+result with [kubenorm](https://github.com/guettli/kubenorm).
 
 ## Benefits
 
-- Every change to a cluster is visible in the pull request: a chart upgrade
-  that adds a Deployment, a values change that drops a NetworkPolicy, a new
-  default of a chart.
-- The diff shows only real changes: kubenorm removes defaults, Helm labels
-  and other noise, and sorts the keys.
+- Every change to a cluster shows up in the pull request, including the
+  effect of a chart upgrade or a values change.
+- The diff contains only real changes: kubenorm removes defaults, Helm
+  labels and other noise, and sorts the keys.
 - Nothing is templated at deploy time. The GitOps tool applies plain files.
-- Several clusters in one config. Clusters share components and add their
-  own values, or have completely different components.
-- Static YAML and custom scripts are components like charts, for everything
-  that is neither a chart nor a kustomization.
-- Charts see the CRDs of the cluster in `.Capabilities.APIVersions`, without
-  access to the cluster (see [CRDs](#crds)).
-- Components render in parallel, and every chart version is downloaded only
-  once.
-- Deleted resources disappear from the output, so the pull request shows
-  the deletion.
-- A resource that two components render fails the render, instead of two
-  components fighting over it in the cluster.
+- One config for several clusters, which share components or have their own.
+- Static YAML and scripts are components, just like charts.
+- Charts that check `.Capabilities.APIVersions` see the CRDs of the other
+  components, without access to a cluster.
+- Components render in parallel, and every chart version is downloaded once.
+- Deleted resources disappear from the output.
 - `kubermp render --check` in CI fails if the committed files are not up to
   date.
 
@@ -61,11 +53,12 @@ components:
       version: v1.21.3
       values: [values/cert-manager.yaml]
 
-  # Static YAML: files and directories (recursive)
+  # Static YAML: files and directories (recursive). $(cluster) is the
+  # name of the cluster.
   base:
-    manifests: [k8s/base]
+    manifests: [k8s/base, k8s/$(cluster)]
 
-  # Any script that writes YAML to stdout
+  # Any command that writes YAML to stdout
   generated:
     command: [./scripts/generate.sh]
 
@@ -79,8 +72,8 @@ clusters:
       base: {}
       generated: {}
       # A component of this cluster only
-      prod-extras:
-        kustomize: k8s/prod-extras
+      monitoring:
+        kustomize: k8s/monitoring
 
   staging:
     components:
@@ -99,7 +92,7 @@ zz_rendered/
       ...
     base/
     generated/
-    prod-extras/
+    monitoring/
   staging/
     ...
 ```
@@ -109,14 +102,15 @@ Kustomization with `path: ./zz_rendered/prod`.
 
 ## Config
 
-A component has one or more sources. Their output is concatenated, piped
-through `postRender` and normalized into the directory of the component.
+A component has one or more sources. Their output is concatenated, changed
+by `postRender` and `postRenderKustomize`, and normalized into the directory
+of the component.
 
 | Field | Meaning |
 |---|---|
 | `namespace` | `helm template --namespace`, and set on namespaced resources without namespace |
 | `helm.repo` | URL of a chart repository or `oci://registry/path`. Empty: `helm.chart` is a local path |
-| `helm.chart`, `helm.version` | Chart name and version. The version is required for a repository |
+| `helm.chart`, `helm.version` | Chart and exact version (required for a repository) |
 | `helm.release` | Release name, default: the name of the component |
 | `helm.values` | Values files |
 | `helm.args` | More arguments for `helm template`, e.g. `[--include-crds]` |
@@ -124,35 +118,56 @@ through `postRender` and normalized into the directory of the component.
 | `manifests` | Static YAML files and directories (recursive, `*.yaml`, `*.yml`) |
 | `command` | Command that writes YAML to stdout |
 | `postRender` | Command that reads the YAML on stdin and writes the changed YAML to stdout |
+| `postRenderKustomize` | A kustomization file without `resources`, e.g. with `patches`. kubermp adds the YAML as its resource and runs `kustomize build` |
+| `extends` | Name of a top-level component that this component extends |
 
-A component in a cluster with the name of a top-level component extends
-it: `helm.values` and `helm.args` are appended, other fields replace the
-top-level value. A cluster can also define a component of its own.
+Top-level components are rendered only for the clusters that list them. A
+component of a cluster extends the top-level component of the same name, or
+the one named by `extends`: `helm.values` and `helm.args` are appended,
+other fields replace the top-level value. With `extends`, one chart can be
+used several times in a cluster, for example with another `helm.release`.
 
 Per cluster, `kubeVersion` is passed to `helm template --kube-version`, and
 `apiVersions` are added to `--api-versions`, for APIs that no rendered CRD
 provides.
 
 Paths are relative to the config file, and commands run in its directory.
+`$(cluster)` in a path or argument is replaced by the name of the cluster.
 Commands get the environment variables `KUBERMP_CLUSTER`,
-`KUBERMP_COMPONENT`, `KUBERMP_NAMESPACE`, `KUBERMP_KUBE_VERSION` and
-`KUBERMP_API_VERSIONS`.
+`KUBERMP_COMPONENT`, `KUBERMP_NAMESPACE`, `KUBERMP_KUBE_VERSION`,
+`KUBERMP_API_VERSIONS` and `KUBERMP_CACHE_DIR`.
 
 `kubenorm.config` lists [kubenorm config files](https://github.com/guettli/kubenorm#config)
 with your own rules, for example to skip resources or to set annotations.
 `kubenorm.skipOwned: true` drops resources with an ownerReference.
+
+## Checks
+
+A render fails, and writes nothing, if
+
+- two components render the same resource,
+- a component renders no resources: an empty directory would make the
+  GitOps tool delete what it applied before,
+- a component renders a `Secret`, unless `allowSecrets: true` is set.
+
+kubermp replaces only directories in which every file was written by
+kubermp (they start with `# Rendered by kubermp`). Your own files can live
+in other directories below `outDir`, for example `zz_rendered/prod/flux-system/`.
+Before the first render, delete the output of an earlier tool.
 
 ## CRDs
 
 `helm template` does not talk to a cluster. A chart that checks
 `.Capabilities.APIVersions`, for example to render a `ServiceMonitor` only if
 the CRD exists, would silently leave out resources. kubermp passes the API
-versions of all CRDs that the other components of the cluster render to
-`--api-versions`. The CRDs of a component itself are not passed to it, so a
-chart that renders its CRDs only if they are missing gives a stable result.
+versions of the CRDs that the other components of the cluster render to
+`--api-versions` (and to commands as `KUBERMP_API_VERSIONS`). The CRDs of a
+component itself are not passed to it, so a chart that renders its CRDs only
+if they are missing gives a stable result. CRDs in the `crds/` directory of
+a chart are rendered only with `helm.args: [--include-crds]`.
 
 The API versions come from the last render in the output directory. If the
-CRDs change, the affected charts are rendered again with the new API
+CRDs change, the affected components are rendered again with the new API
 versions. kubenorm also uses the CRDs of the cluster to remove their schema
 defaults from custom resources.
 
@@ -187,10 +202,13 @@ Let [Renovate](https://docs.renovatebot.com) update the chart versions in
 ```
 
 Renovate updates `helm.version` where `helm.repo` and `helm.chart` are set
-in the same entry. Re-render in the Renovate branch, for example with a CI
-job that runs `kubermp render` and commits the result.
+in the same entry, not a version that a cluster sets alone. Re-render in the
+Renovate branch, for example with a CI job that runs `kubermp render` and
+commits the result.
 
 ## Usage
+
+Exit codes: 0 ok, 1 `render --check` found differences, 2 error.
 
 <!-- usage:start -->
 ```text
