@@ -10,14 +10,20 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/guettli/kubenorm/normalize"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/semaphore"
 )
 
 // maxRounds limits how often a component is rendered again because the
 // API versions of the CRDs changed.
 const maxRounds = 5
+
+// crdDir is where kubenorm writes the CRDs of a component.
+const crdDir = "_cluster/apiextensions.k8s.io_CustomResourceDefinition"
 
 // renderOptions are the options of the render command.
 type renderOptions struct {
@@ -25,8 +31,22 @@ type renderOptions struct {
 	clusters   []string // empty: all
 	jobs       int
 	check      bool
+	verbose    bool
 	cacheDir   string
 	stderr     io.Writer
+}
+
+// renderer holds what all clusters share.
+type renderer struct {
+	cfg      *Config
+	baseDir  string // absolute directory of the config file
+	outDir   string // absolute
+	normOpts *normalize.Options
+	charts   *chartCache
+	jobs     *semaphore.Weighted
+	verbose  bool
+	stderr   io.Writer
+	stderrMu sync.Mutex
 }
 
 // unit is one component of one cluster.
@@ -35,7 +55,7 @@ type unit struct {
 	name      string
 	component Component
 
-	// apiVersions were passed to helm in the last render, nil before.
+	// apiVersions were passed to the sources in the last render.
 	apiVersions []string
 	rendered    bool
 	// raw is the parsed output of the sources, not normalized.
@@ -47,46 +67,65 @@ var errDifferences = errors.New("differences found")
 // renderAll renders the clusters of the config and writes them to the
 // output directory, or with check compares them with it.
 func renderAll(ctx context.Context, opts renderOptions) error {
-	cfg, err := loadConfig(opts.configPath)
+	configPath, err := filepath.Abs(opts.configPath)
+	if err != nil {
+		return fmt.Errorf("config path: %w", err)
+	}
+
+	cacheDir, err := filepath.Abs(opts.cacheDir)
+	if err != nil {
+		return fmt.Errorf("cache directory: %w", err)
+	}
+
+	cfg, err := loadConfig(configPath)
 	if err != nil {
 		return err
 	}
 
-	baseDir := filepath.Dir(opts.configPath)
-	outDir := filepath.Join(baseDir, cfg.OutDir)
+	r := &renderer{
+		cfg:     cfg,
+		baseDir: filepath.Dir(configPath),
+		charts:  newChartCache(cacheDir),
+		jobs:    semaphore.NewWeighted(int64(opts.jobs)),
+		verbose: opts.verbose,
+		stderr:  opts.stderr,
+	}
+	r.outDir = filepath.Join(r.baseDir, cfg.OutDir)
+
+	for _, name := range cfg.unusedComponents() {
+		fmt.Fprintf(opts.stderr, "Warning: component %q is not used by any cluster\n", name)
+	}
 
 	clusters, err := selectClusters(cfg, opts.clusters)
 	if err != nil {
 		return err
 	}
 
-	normOpts, err := normalizeOptions(baseDir, cfg.Kubenorm)
+	r.normOpts, err = r.normalizeOptions()
 	if err != nil {
 		return err
 	}
 
-	charts := newChartCache(opts.cacheDir)
-	result := map[string]normalize.Rendered{} // cluster/component -> files
-
-	for _, cluster := range clusters {
-		rendered, err := renderCluster(ctx, cfg, cluster, baseDir, outDir, normOpts, charts, opts.jobs)
-		if err != nil {
-			return err
-		}
-
-		maps.Copy(result, rendered)
+	result, err := r.renderClusters(ctx, clusters)
+	if err != nil {
+		return err
 	}
 
-	stale, err := staleDirs(outDir, cfg, clusters, len(opts.clusters) == 0)
+	stale, err := staleDirs(r.outDir, cfg, clusters, len(opts.clusters) == 0)
+	if err != nil {
+		return err
+	}
+
+	err = checkRenderedByKubermp(r.outDir, append(slices.Sorted(maps.Keys(result)), stale...))
 	if err != nil {
 		return err
 	}
 
 	if opts.check {
-		return check(outDir, result, stale, opts.stderr)
+		return check(r.outDir, result, stale, opts.stderr)
 	}
 
-	return write(outDir, result, stale)
+	return write(r.outDir, result, stale)
 }
 
 func selectClusters(cfg *Config, names []string) ([]string, error) {
@@ -100,13 +139,13 @@ func selectClusters(cfg *Config, names []string) ([]string, error) {
 		}
 	}
 
-	return slices.Sorted(slices.Values(slices.Compact(slices.Sorted(slices.Values(names))))), nil
+	return slices.Compact(slices.Sorted(slices.Values(names))), nil
 }
 
-func normalizeOptions(baseDir string, k KubenormConfig) (*normalize.Options, error) {
-	files := make([]string, 0, len(k.Config))
-	for _, f := range k.Config {
-		files = append(files, filepath.Join(baseDir, f))
+func (r *renderer) normalizeOptions() (*normalize.Options, error) {
+	files := make([]string, 0, len(r.cfg.Kubenorm.Config))
+	for _, f := range r.cfg.Kubenorm.Config {
+		files = append(files, abs(r.baseDir, f))
 	}
 
 	cfg, err := normalize.LoadConfig(true, files...)
@@ -114,16 +153,42 @@ func normalizeOptions(baseDir string, k KubenormConfig) (*normalize.Options, err
 		return nil, fmt.Errorf("kubenorm config: %w", err)
 	}
 
-	return &normalize.Options{Config: cfg, SkipOwned: k.SkipOwned}, nil
+	return &normalize.Options{Config: cfg, SkipOwned: r.cfg.Kubenorm.SkipOwned}, nil
 }
 
-// renderCluster renders all components of a cluster. Charts see the API
-// versions of the CRDs of all other components, so a component is rendered
-// again if they change, until they are stable.
-func renderCluster(ctx context.Context, cfg *Config, cluster, baseDir, outDir string,
-	normOpts *normalize.Options, charts *chartCache, jobs int,
-) (map[string]normalize.Rendered, error) {
-	components, err := cfg.clusterComponents(cluster)
+// renderClusters renders the clusters in parallel. The components of all
+// clusters share the --jobs limit.
+func (r *renderer) renderClusters(ctx context.Context, clusters []string) (map[string]normalize.Rendered, error) {
+	g, ctx := errgroup.WithContext(ctx)
+	results := make([]map[string]normalize.Rendered, len(clusters))
+
+	for i, cluster := range clusters {
+		g.Go(func() error {
+			rendered, err := r.renderCluster(ctx, cluster)
+			results[i] = rendered
+
+			return err
+		})
+	}
+
+	err := g.Wait()
+	if err != nil {
+		return nil, err //nolint:wrapcheck // the errors carry cluster and component
+	}
+
+	all := map[string]normalize.Rendered{} // cluster/component -> files
+	for _, res := range results {
+		maps.Copy(all, res)
+	}
+
+	return all, nil
+}
+
+// renderCluster renders all components of a cluster. Every component sees
+// the API versions of the CRDs of all other components, so a component is
+// rendered again if they change, until they are stable.
+func (r *renderer) renderCluster(ctx context.Context, cluster string) (map[string]normalize.Rendered, error) {
+	components, err := r.cfg.clusterComponents(cluster)
 	if err != nil {
 		return nil, err
 	}
@@ -135,15 +200,14 @@ func renderCluster(ctx context.Context, cfg *Config, cluster, baseDir, outDir st
 
 	// Before the first round, the CRDs of the last render tell the API
 	// versions, so usually one round is enough.
-	crds := committedCRDs(filepath.Join(outDir, cluster), components)
-
-	c := cfg.Clusters[cluster]
+	crds := committedCRDs(filepath.Join(r.outDir, cluster), components)
+	c := r.cfg.Clusters[cluster]
 
 	for round := 1; ; round++ {
 		todo := make([]*unit, 0, len(units))
 
 		for _, u := range units {
-			if !u.rendered || (u.component.Helm != nil && !slices.Equal(u.apiVersions, apiVersionsFor(c, crds, u.name))) {
+			if !u.rendered || !slices.Equal(u.apiVersions, apiVersionsFor(c, crds, u.name)) {
 				todo = append(todo, u)
 			}
 		}
@@ -156,7 +220,7 @@ func renderCluster(ctx context.Context, cfg *Config, cluster, baseDir, outDir st
 			return nil, fmt.Errorf("cluster %q: the API versions of the CRDs do not get stable after %d rounds (components %s)", cluster, maxRounds, unitNames(todo))
 		}
 
-		err := renderUnits(ctx, todo, crds, c, baseDir, charts, jobs)
+		err := r.renderUnits(ctx, todo, crds, c, round)
 		if err != nil {
 			return nil, err
 		}
@@ -166,26 +230,31 @@ func renderCluster(ctx context.Context, cfg *Config, cluster, baseDir, outDir st
 		}
 	}
 
-	return normalizeCluster(cluster, units, crds, normOpts)
+	return r.normalizeCluster(cluster, units, crds)
 }
 
-func renderUnits(ctx context.Context, todo []*unit, crds map[string][]normalize.Resource, c Cluster,
-	baseDir string, charts *chartCache, jobs int,
-) error {
+func (r *renderer) renderUnits(ctx context.Context, todo []*unit, crds map[string][]normalize.Resource, c Cluster, round int) error {
 	g, ctx := errgroup.WithContext(ctx)
-	g.SetLimit(jobs)
 
 	for _, u := range todo {
 		apiVersions := apiVersionsFor(c, crds, u.name)
 
 		g.Go(func() error {
+			err := r.jobs.Acquire(ctx, 1)
+			if err != nil {
+				return fmt.Errorf("cluster %q, component %q: %w", u.cluster, u.name, err)
+			}
+			defer r.jobs.Release(1)
+
+			start := time.Now()
 			env := unitEnv{
-				baseDir:     baseDir,
+				baseDir:     r.baseDir,
 				cluster:     u.cluster,
 				component:   u.name,
 				kubeVersion: c.KubeVersion,
 				apiVersions: apiVersions,
-				charts:      charts,
+				charts:      r.charts,
+				warn:        r.warn,
 			}
 
 			out, err := renderSources(ctx, env, u.component)
@@ -202,11 +271,29 @@ func renderUnits(ctx context.Context, todo []*unit, crds map[string][]normalize.
 			u.apiVersions = apiVersions
 			u.rendered = true
 
+			if r.verbose {
+				r.warn(u.cluster+"/"+u.name, fmt.Sprintf("rendered %d resources in %.1fs (round %d)", len(raw), time.Since(start).Seconds(), round))
+			}
+
 			return nil
 		})
 	}
 
 	return g.Wait() //nolint:wrapcheck // the errors carry cluster and component
+}
+
+// warn writes the stderr of a successful command, prefixed with its unit.
+func (r *renderer) warn(prefix, msg string) {
+	r.stderrMu.Lock()
+	defer r.stderrMu.Unlock()
+
+	for line := range strings.Lines(msg) {
+		fmt.Fprintf(r.stderr, "%s: %s", prefix, line)
+
+		if !strings.HasSuffix(line, "\n") {
+			fmt.Fprintln(r.stderr)
+		}
+	}
 }
 
 // apiVersionsFor returns the API versions a component sees: those of the
@@ -247,7 +334,7 @@ func committedCRDs(clusterDir string, components map[string]Component) map[strin
 	crds := map[string][]normalize.Resource{}
 
 	for name := range components {
-		dir := filepath.Join(clusterDir, name)
+		dir := filepath.Join(clusterDir, name, filepath.FromSlash(crdDir))
 
 		_, err := os.Stat(dir)
 		if err != nil {
@@ -266,8 +353,7 @@ func committedCRDs(clusterDir string, components map[string]Component) map[strin
 
 // normalizeCluster normalizes the output of every component with the CRDs
 // of the whole cluster and rejects resources that two components render.
-func normalizeCluster(cluster string, units []*unit, crds map[string][]normalize.Resource,
-	normOpts *normalize.Options,
+func (r *renderer) normalizeCluster(cluster string, units []*unit, crds map[string][]normalize.Resource,
 ) (map[string]normalize.Rendered, error) {
 	var all []normalize.Resource
 	for _, name := range slices.Sorted(maps.Keys(crds)) {
@@ -276,7 +362,7 @@ func normalizeCluster(cluster string, units []*unit, crds map[string][]normalize
 
 	// Process changes the resources in place: the CRDs that all components
 	// know must not change while a component is normalized.
-	withCRDs := normOpts.WithCRDs(normalize.CloneResources(all))
+	withCRDs := r.normOpts.WithCRDs(normalize.CloneResources(all))
 
 	result := map[string]normalize.Rendered{}
 
@@ -291,9 +377,14 @@ func normalizeCluster(cluster string, units []*unit, crds map[string][]normalize
 			return nil, fmt.Errorf("cluster %q, component %q: %w", cluster, u.name, err)
 		}
 
+		err = r.checkResources(kept)
+		if err != nil {
+			return nil, fmt.Errorf("cluster %q, component %q: %w", cluster, u.name, err)
+		}
+
 		processed = append(processed, kept...)
 
-		rendered, err := normalize.Render(kept, "Rendered by kubermp, component "+u.name+". Do not edit.")
+		rendered, err := normalize.Render(kept, headerPrefix+", component "+u.name+". Do not edit.")
 		if err != nil {
 			return nil, fmt.Errorf("cluster %q, component %q: %w", cluster, u.name, err)
 		}
@@ -315,6 +406,33 @@ func normalizeCluster(cluster string, units []*unit, crds map[string][]normalize
 	return result, nil
 }
 
+// checkResources rejects an empty component (an empty directory would make
+// the GitOps tool delete everything it applied before) and Secrets.
+func (r *renderer) checkResources(resources []normalize.Resource) error {
+	if len(resources) == 0 {
+		return errors.New("renders no resources; remove it from the cluster if that is intended")
+	}
+
+	if r.cfg.AllowSecrets {
+		return nil
+	}
+
+	var secrets []string
+
+	for _, res := range resources {
+		u := res.Unstructured()
+		if u.GetAPIVersion() == "v1" && u.GetKind() == "Secret" {
+			secrets = append(secrets, res.RelPath())
+		}
+	}
+
+	if len(secrets) > 0 {
+		return fmt.Errorf("renders Secrets, which do not belong in git (set allowSecrets: true to allow them): %s", strings.Join(secrets, ", "))
+	}
+
+	return nil
+}
+
 func unitNames(units []*unit) string {
 	names := make([]string, 0, len(units))
 	for _, u := range units {
@@ -322,4 +440,13 @@ func unitNames(units []*unit) string {
 	}
 
 	return strings.Join(names, ", ")
+}
+
+// abs resolves p relative to dir.
+func abs(dir, p string) string {
+	if filepath.IsAbs(p) {
+		return p
+	}
+
+	return filepath.Join(dir, p)
 }

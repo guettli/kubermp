@@ -1,0 +1,14 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Update the Helm chart versions in kubermp.yaml",
+  "customManagers": [
+    {
+      "customType": "jsonata",
+      "fileFormat": "yaml",
+      "managerFilePatterns": ["/(^|/)kubermp\\.ya?ml$/"],
+      "matchStrings": [
+        "$append(components.*.helm, clusters.*.components.*.helm)[repo and version].{ 'depName': chart, 'currentValue': version, 'datasource': $substring(repo, 0, 6) = 'oci://' ? 'docker' : 'helm', 'packageName': $substring(repo, 0, 6) = 'oci://' ? $substringAfter(repo, 'oci://') & '/' & chart : chart, 'registryUrl': $substring(repo, 0, 6) = 'oci://' ? undefined : repo }"
+      ]
+    }
+  ]
+}

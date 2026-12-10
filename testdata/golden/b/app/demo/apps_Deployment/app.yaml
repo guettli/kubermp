@@ -5,6 +5,8 @@ metadata:
   annotations:
     kube-version: v1.35.0
     metrics-api: "true"
+  labels:
+    team: web
   name: app
   namespace: demo
 spec:

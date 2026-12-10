@@ -41,7 +41,10 @@ func runKubermp(t *testing.T, args ...string) (int, string) {
 
 	var stdout, stderr bytes.Buffer
 
-	args = append(args, "--cache-dir", t.TempDir())
+	if !slices.Contains(args, "--cache-dir") {
+		args = append(args, "--cache-dir", t.TempDir())
+	}
+
 	code := run(context.Background(), args, &stdout, &stderr)
 
 	return code, stdout.String() + stderr.String()
@@ -137,10 +140,11 @@ func TestRender_CheckAndStale(t *testing.T) {
 
 	// A changed file, a file of a deleted resource, a removed component and
 	// a removed cluster.
-	writeFile(t, filepath.Join(out, "a/app/demo/apps_Deployment/app.yaml"), "changed\n")
-	writeFile(t, filepath.Join(out, "a/app/demo/ConfigMap/old.yaml"), "old\n")
-	writeFile(t, filepath.Join(out, "a/removed/demo/ConfigMap/x.yaml"), "x\n")
-	writeFile(t, filepath.Join(out, "gone/c/demo/ConfigMap/x.yaml"), "x\n")
+	const old = "# Rendered by kubermp, component x. Do not edit.\nkind: ConfigMap\n"
+	writeFile(t, filepath.Join(out, "a/app/demo/apps_Deployment/app.yaml"), old)
+	writeFile(t, filepath.Join(out, "a/app/demo/ConfigMap/old.yaml"), old)
+	writeFile(t, filepath.Join(out, "a/removed/demo/ConfigMap/x.yaml"), old)
+	writeFile(t, filepath.Join(out, "gone/c/demo/ConfigMap/x.yaml"), old)
 	// Files next to the component directories are not touched.
 	writeFile(t, filepath.Join(out, "a/kustomization.yaml"), "resources: []\n")
 
@@ -193,7 +197,7 @@ func TestRender_RefusesToRemoveOtherFiles(t *testing.T) {
 	writeFile(t, notes, "mine\n")
 
 	code, output := runKubermp(t, "render", "-c", cfg)
-	if code != 2 || !strings.Contains(output, "refusing to remove") {
+	if code != 2 || !strings.Contains(output, "refusing to replace") {
 		t.Fatalf("exit %d: %s", code, output)
 	}
 
@@ -253,5 +257,201 @@ func writeFile(t *testing.T, path, content string) {
 	err = os.WriteFile(path, []byte(content), 0o600)
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A config path relative to the working directory, as in "kubermp render
+// -c path/kubermp.yaml".
+func TestRender_RelativeConfigPath(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rel, err := filepath.Rel(wd, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	code, output := runKubermp(t, "render", "-c", rel)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+}
+
+// Directories of the user next to the component directories stay.
+func TestRender_KeepsUserDirs(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	out := filepath.Join(filepath.Dir(cfg), "zz_rendered")
+	own := []string{
+		filepath.Join(out, "a", "flux-system", "gotk-sync.yaml"),
+		filepath.Join(out, "docs", "notes.yaml"),
+	}
+
+	for _, f := range own {
+		writeFile(t, f, "kind: Kustomization\n")
+	}
+
+	for range 2 {
+		code, output := runKubermp(t, "render", "-c", cfg)
+		if code != 0 {
+			t.Fatalf("exit %d: %s", code, output)
+		}
+	}
+
+	for _, f := range own {
+		_, err := os.Stat(f)
+		if err != nil {
+			t.Fatalf("own file removed: %v", err)
+		}
+	}
+
+	code, output := runKubermp(t, "render", "-c", cfg, "--check")
+	if code != 0 {
+		t.Fatalf("check: exit %d: %s", code, output)
+	}
+}
+
+// A command that uses KUBERMP_API_VERSIONS gets the final API versions, so
+// a second render does not change anything.
+func TestRender_CommandSeesAPIVersions(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	writeFile(t, cfg, `
+clusters:
+  a:
+    components:
+      operator:
+        manifests: [manifests/operator]
+      gen:
+        namespace: demo
+        command:
+          - sh
+          - -c
+          - 'printf "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: apis}\ndata: {apis: \"%s\"}\n" "$KUBERMP_API_VERSIONS"'
+`)
+
+	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(cfg), "zz_rendered/a/gen/demo/ConfigMap/apis.yaml"))
+	if err != nil || !strings.Contains(string(data), "example.com/v1/Widget") {
+		t.Fatalf("%v:\n%s", err, data)
+	}
+
+	code, output = runKubermp(t, "render", "-c", cfg, "--check")
+	if code != 0 {
+		t.Fatalf("check: exit %d: %s", code, output)
+	}
+}
+
+// Two components that each render their CRD only if the other one's API
+// is missing never get stable.
+func TestRender_Oscillation(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	crd := func(kind string) string {
+		return `printf "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata: {name: ` + strings.ToLower(kind) + `s.example.com}\nspec: {group: example.com, scope: Namespaced, names: {kind: ` + kind + `, plural: ` + strings.ToLower(kind) + `s}, versions: [{name: v1, served: true, storage: true}]}\n"`
+	}
+	writeFile(t, cfg, `
+clusters:
+  a:
+    components:
+      comp-x:
+        command: [sh, -c, 'case "$KUBERMP_API_VERSIONS" in *Yak*) printf "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm-x, namespace: d}\n" ;; *) `+crd("Xen")+` ;; esac']
+      comp-y:
+        command: [sh, -c, 'case "$KUBERMP_API_VERSIONS" in *Xen*) printf "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: cm-y, namespace: d}\n" ;; *) `+crd("Yak")+` ;; esac']
+`)
+
+	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 2 || !strings.Contains(output, "do not get stable") {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+}
+
+func TestRender_Refuses(t *testing.T) {
+	t.Parallel()
+
+	for name, tc := range map[string]struct{ config, want string }{
+		"secret": {`
+clusters:
+  a:
+    components:
+      s:
+        command: [sh, -c, 'printf "apiVersion: v1\nkind: Secret\nmetadata: {name: s, namespace: d}\nstringData: {k: v}\n"']
+`, "renders Secrets"},
+		"empty": {`
+clusters:
+  a:
+    components:
+      e:
+        command: ["true"]
+`, "renders no resources"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := copyProject(t)
+			writeFile(t, cfg, tc.config)
+
+			code, output := runKubermp(t, "render", "-c", cfg)
+			if code != 2 || !strings.Contains(output, tc.want) {
+				t.Fatalf("exit %d: %s", code, output)
+			}
+		})
+	}
+}
+
+// kubenorm options: own config files and skipOwned.
+func TestRender_KubenormOptions(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	dir := filepath.Dir(cfg)
+	writeFile(t, filepath.Join(dir, "kubenorm.yaml"), "skipResources:\n  - kind: Service\n")
+	writeFile(t, cfg, `
+kubenorm:
+  config: [kubenorm.yaml]
+  skipOwned: true
+clusters:
+  a:
+    components:
+      k:
+        manifests: [m.yaml]
+`)
+	writeFile(t, filepath.Join(dir, "m.yaml"), `apiVersion: v1
+kind: Service
+metadata: {name: s, namespace: d}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: owned
+  namespace: d
+  ownerReferences: [{apiVersion: v1, kind: ConfigMap, name: o, uid: "1"}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: kept, namespace: d}
+`)
+
+	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	got := readFiles(t, filepath.Join(dir, "zz_rendered"))
+	if len(got) != 1 || got["a/k/d/ConfigMap/kept.yaml"] == "" {
+		t.Fatalf("got %v", slices.Sorted(maps.Keys(got)))
 	}
 }

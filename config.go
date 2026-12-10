@@ -8,16 +8,24 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"sigs.k8s.io/yaml"
 )
 
 const defaultOutDir = "zz_rendered"
 
+// maxExtends limits chains of components that extend each other.
+const maxExtends = 10
+
 // Config is the content of kubermp.yaml.
 type Config struct {
 	// OutDir receives one directory per cluster, relative to the config file.
 	OutDir string `json:"outDir,omitempty"`
+
+	// AllowSecrets allows core/v1 Secrets in the output. They hold
+	// credentials, which do not belong in git.
+	AllowSecrets bool `json:"allowSecrets,omitempty"`
 
 	// Kubenorm holds the options of the normalization.
 	Kubenorm KubenormConfig `json:"kubenorm,omitzero"`
@@ -58,6 +66,10 @@ type Cluster struct {
 // output is concatenated, piped through PostRender and normalized into its
 // own directory.
 type Component struct {
+	// Extends names a top-level component that this one extends, like a
+	// cluster component extends the top-level component of the same name.
+	Extends string `json:"extends,omitempty"`
+
 	// Namespace is passed to helm template --namespace and set on
 	// namespaced resources without namespace.
 	Namespace string `json:"namespace,omitempty"`
@@ -70,6 +82,12 @@ type Component struct {
 	// PostRender is a command that reads the rendered YAML on stdin and
 	// writes the changed YAML to stdout.
 	PostRender []string `json:"postRender,omitempty"`
+
+	// PostRenderKustomize is a kustomization file without resources:
+	// kubermp adds the rendered YAML as its resource and runs kustomize
+	// build, for patches that a chart has no value for. Runs after
+	// PostRender.
+	PostRenderKustomize string `json:"postRenderKustomize,omitempty"`
 }
 
 // HelmSource renders a Helm chart with helm template.
@@ -89,7 +107,14 @@ type HelmSource struct {
 	Args []string `json:"args,omitempty"`
 }
 
-var nameRegex = regexp.MustCompile(`^[a-z0-9]([-a-z0-9._]*[a-z0-9])?$`)
+var (
+	nameRegex = regexp.MustCompile(`^[a-z0-9]([-a-z0-9._]*[a-z0-9])?$`)
+	// versionRegex accepts exact versions only: a range would be resolved
+	// once and then served from the cache forever.
+	versionRegex = regexp.MustCompile(`^v?[0-9]+(\.[0-9]+){0,2}([-+][0-9A-Za-z.+-]+)?$`)
+)
+
+const nameRule = "lowercase letters, digits, '-', '.', '_'"
 
 // loadConfig reads and validates a config file.
 func loadConfig(path string) (*Config, error) {
@@ -118,8 +143,8 @@ func loadConfig(path string) (*Config, error) {
 }
 
 func (c *Config) validate() error {
-	if filepath.IsAbs(c.OutDir) || !filepath.IsLocal(c.OutDir) {
-		return fmt.Errorf("outDir %q must be a relative path below the config file", c.OutDir)
+	if !filepath.IsLocal(c.OutDir) || filepath.Clean(c.OutDir) == "." {
+		return fmt.Errorf("outDir %q must be a directory below the config file", c.OutDir)
 	}
 
 	if len(c.Clusters) == 0 {
@@ -128,13 +153,13 @@ func (c *Config) validate() error {
 
 	for _, name := range slices.Sorted(maps.Keys(c.Components)) {
 		if !nameRegex.MatchString(name) {
-			return fmt.Errorf("component %q: invalid name (lowercase letters, digits, '-', '.', '_')", name)
+			return fmt.Errorf("component %q: invalid name (%s)", name, nameRule)
 		}
 	}
 
 	for _, cluster := range slices.Sorted(maps.Keys(c.Clusters)) {
 		if !nameRegex.MatchString(cluster) {
-			return fmt.Errorf("cluster %q: invalid name (lowercase letters, digits, '-', '.', '_')", cluster)
+			return fmt.Errorf("cluster %q: invalid name (%s)", cluster, nameRule)
 		}
 
 		components, err := c.clusterComponents(cluster)
@@ -150,23 +175,61 @@ func (c *Config) validate() error {
 	return nil
 }
 
+// unusedComponents returns the top-level components that no cluster uses,
+// directly or with extends.
+func (c *Config) unusedComponents() []string {
+	used := map[string]bool{}
+
+	var mark func(name string, comp Component, depth int)
+
+	mark = func(name string, comp Component, depth int) {
+		used[name] = true
+
+		if comp.Extends != "" && depth < maxExtends {
+			mark(comp.Extends, c.Components[comp.Extends], depth+1)
+		}
+	}
+
+	for _, cl := range c.Clusters {
+		for name, comp := range cl.Components {
+			mark(name, comp, 0)
+		}
+	}
+
+	var unused []string
+
+	for _, name := range slices.Sorted(maps.Keys(c.Components)) {
+		if !used[name] {
+			unused = append(unused, name)
+		}
+	}
+
+	return unused
+}
+
 // clusterComponents returns the components of a cluster, merged with the
-// top-level components of the same name.
+// top-level components they extend, with $(cluster) replaced in paths.
 func (c *Config) clusterComponents(cluster string) (map[string]Component, error) {
 	result := map[string]Component{}
 
 	for name, override := range c.Clusters[cluster].Components {
 		if !nameRegex.MatchString(name) {
-			return nil, fmt.Errorf("cluster %q, component %q: invalid name (lowercase letters, digits, '-', '.', '_')", cluster, name)
+			return nil, fmt.Errorf("cluster %q, component %q: invalid name (%s)", cluster, name, nameRule)
 		}
 
-		merged := override
-		if base, ok := c.Components[name]; ok {
-			merged = merge(base, override)
-		}
-
-		err := merged.validate()
+		merged, err := c.resolve(name, override)
 		if err != nil {
+			return nil, fmt.Errorf("cluster %q, component %q: %w", cluster, name, err)
+		}
+
+		merged = expandCluster(merged, cluster)
+
+		err = merged.validate()
+		if err != nil {
+			if _, known := c.Components[name]; !known && merged.Extends == "" && !merged.hasSource() {
+				return nil, fmt.Errorf("cluster %q, component %q: no top-level component of this name, and no source (helm, kustomize, manifests or command)", cluster, name)
+			}
+
 			return nil, fmt.Errorf("cluster %q, component %q: %w", cluster, name, err)
 		}
 
@@ -176,13 +239,46 @@ func (c *Config) clusterComponents(cluster string) (map[string]Component, error)
 	return result, nil
 }
 
-// merge returns base, extended by the settings of a cluster: helm values
-// and args are appended, other fields replace those of base.
+// resolve merges a cluster component with the top-level component it
+// extends: the one named by Extends, else the one of the same name.
+func (c *Config) resolve(name string, comp Component) (Component, error) {
+	for depth := 0; ; depth++ {
+		baseName := comp.Extends
+		if baseName == "" && depth == 0 {
+			baseName = name
+		}
+
+		if baseName == "" {
+			return comp, nil
+		}
+
+		base, ok := c.Components[baseName]
+		if !ok {
+			if comp.Extends != "" {
+				return comp, fmt.Errorf("extends %q: no top-level component of this name", comp.Extends)
+			}
+
+			return comp, nil
+		}
+
+		if depth >= maxExtends {
+			return comp, fmt.Errorf("extends: more than %d levels, is there a cycle?", maxExtends)
+		}
+
+		comp.Extends = ""
+		comp = merge(base, comp)
+	}
+}
+
+// merge returns base, extended by override: helm values and args are
+// appended, other fields replace those of base. Sources of both are kept,
+// so an override that adds a source type renders both.
 func merge(base, override Component) Component {
 	m := base
 
 	setIfNotEmpty(&m.Namespace, override.Namespace)
 	setIfNotEmpty(&m.Kustomize, override.Kustomize)
+	setIfNotEmpty(&m.PostRenderKustomize, override.PostRenderKustomize)
 
 	if override.Manifests != nil {
 		m.Manifests = override.Manifests
@@ -223,19 +319,74 @@ func setIfNotEmpty(dst *string, src string) {
 	}
 }
 
+// expandCluster replaces $(cluster) in all paths of c.
+func expandCluster(c Component, cluster string) Component {
+	r := strings.NewReplacer("$(cluster)", cluster)
+	all := func(list []string) []string {
+		if list == nil {
+			return nil
+		}
+
+		out := make([]string, len(list))
+		for i, s := range list {
+			out[i] = r.Replace(s)
+		}
+
+		return out
+	}
+
+	c.Kustomize = r.Replace(c.Kustomize)
+	c.Manifests = all(c.Manifests)
+	c.Command = all(c.Command)
+	c.PostRender = all(c.PostRender)
+	c.PostRenderKustomize = r.Replace(c.PostRenderKustomize)
+
+	if c.Helm != nil {
+		h := *c.Helm
+		h.Chart = r.Replace(h.Chart)
+		h.Values = all(h.Values)
+		h.Args = all(h.Args)
+		c.Helm = &h
+	}
+
+	return c
+}
+
+func (c Component) hasSource() bool {
+	return c.Helm != nil || c.Kustomize != "" || len(c.Manifests) > 0 || len(c.Command) > 0
+}
+
 func (c Component) validate() error {
-	if c.Helm == nil && c.Kustomize == "" && c.Manifests == nil && c.Command == nil {
+	if !c.hasSource() {
 		return errors.New("no source: set helm, kustomize, manifests or command")
 	}
 
-	if c.Helm != nil {
-		if c.Helm.Chart == "" {
-			return errors.New("helm.chart is missing")
-		}
+	if c.Command != nil && len(c.Command) == 0 {
+		return errors.New("command is empty")
+	}
 
-		if c.Helm.Repo != "" && c.Helm.Version == "" {
-			return errors.New("helm.version is missing: a chart from a repository must be pinned")
-		}
+	if c.PostRender != nil && len(c.PostRender) == 0 {
+		return errors.New("postRender is empty")
+	}
+
+	if c.Helm == nil {
+		return nil
+	}
+
+	if c.Helm.Chart == "" {
+		return errors.New("helm.chart is missing")
+	}
+
+	if c.Helm.Repo == "" {
+		return nil
+	}
+
+	if !strings.HasPrefix(c.Helm.Repo, "oci://") && !strings.HasPrefix(c.Helm.Repo, "https://") && !strings.HasPrefix(c.Helm.Repo, "http://") {
+		return fmt.Errorf("helm.repo %q: must start with https://, http:// or oci://", c.Helm.Repo)
+	}
+
+	if !versionRegex.MatchString(c.Helm.Version) {
+		return fmt.Errorf("helm.version %q: a chart from a repository needs an exact version like 1.2.3", c.Helm.Version)
 	}
 
 	return nil

@@ -14,16 +14,18 @@ import (
 
 // unitEnv describes the unit that a source is rendered for.
 type unitEnv struct {
-	baseDir     string // directory of the config file
+	baseDir     string // absolute directory of the config file
 	cluster     string
 	component   string
 	kubeVersion string
 	apiVersions []string
 	charts      *chartCache
+	// warn receives the stderr of successful commands.
+	warn func(prefix, msg string)
 }
 
 // renderSources renders all sources of a component, concatenated as one
-// YAML stream, piped through PostRender.
+// YAML stream, piped through PostRender and PostRenderKustomize.
 func renderSources(ctx context.Context, env unitEnv, c Component) ([]byte, error) {
 	var docs [][]byte
 
@@ -37,7 +39,7 @@ func renderSources(ctx context.Context, env unitEnv, c Component) ([]byte, error
 	}
 
 	if c.Kustomize != "" {
-		out, err := runCommand(ctx, env, c, nil, "kustomize", "build", env.abs(c.Kustomize))
+		out, err := runCommand(ctx, env, c, nil, "kustomize", "build", abs(env.baseDir, c.Kustomize))
 		if err != nil {
 			return nil, err
 		}
@@ -45,7 +47,7 @@ func renderSources(ctx context.Context, env unitEnv, c Component) ([]byte, error
 		docs = append(docs, out)
 	}
 
-	if c.Manifests != nil {
+	if len(c.Manifests) > 0 {
 		out, err := readManifests(env, c.Manifests)
 		if err != nil {
 			return nil, err
@@ -54,7 +56,7 @@ func renderSources(ctx context.Context, env unitEnv, c Component) ([]byte, error
 		docs = append(docs, out...)
 	}
 
-	if c.Command != nil {
+	if len(c.Command) > 0 {
 		out, err := runCommand(ctx, env, c, nil, c.Command[0], c.Command[1:]...)
 		if err != nil {
 			return nil, err
@@ -65,17 +67,26 @@ func renderSources(ctx context.Context, env unitEnv, c Component) ([]byte, error
 
 	stream := joinDocuments(docs)
 
-	if c.PostRender == nil {
-		return stream, nil
+	if len(c.PostRender) > 0 {
+		var err error
+
+		stream, err = runCommand(ctx, env, c, stream, c.PostRender[0], c.PostRender[1:]...)
+		if err != nil {
+			return nil, err
+		}
 	}
 
-	return runCommand(ctx, env, c, stream, c.PostRender[0], c.PostRender[1:]...)
+	if c.PostRenderKustomize != "" {
+		return postRenderKustomize(ctx, env, c, stream)
+	}
+
+	return stream, nil
 }
 
 func renderHelm(ctx context.Context, env unitEnv, c Component) ([]byte, error) {
 	h := c.Helm
 
-	chart := env.abs(h.Chart)
+	chart := abs(env.baseDir, h.Chart)
 
 	if h.Repo != "" {
 		var err error
@@ -98,7 +109,7 @@ func renderHelm(ctx context.Context, env unitEnv, c Component) ([]byte, error) {
 	}
 
 	for _, v := range h.Values {
-		args = append(args, "--values", env.abs(v))
+		args = append(args, "--values", abs(env.baseDir, v))
 	}
 
 	if env.kubeVersion != "" {
@@ -114,13 +125,39 @@ func renderHelm(ctx context.Context, env unitEnv, c Component) ([]byte, error) {
 	return runCommand(ctx, env, c, nil, "helm", args...)
 }
 
+// postRenderKustomize builds the kustomization file with the rendered YAML
+// as its only resource.
+func postRenderKustomize(ctx context.Context, env unitEnv, c Component, stream []byte) ([]byte, error) {
+	patch, err := os.ReadFile(abs(env.baseDir, c.PostRenderKustomize))
+	if err != nil {
+		return nil, fmt.Errorf("postRenderKustomize: %w", err)
+	}
+
+	dir, err := os.MkdirTemp("", "kubermp-kustomize-")
+	if err != nil {
+		return nil, fmt.Errorf("postRenderKustomize: %w", err)
+	}
+	defer os.RemoveAll(dir)
+
+	kustomization := append([]byte("resources:\n  - rendered.yaml\n"), patch...)
+
+	for name, data := range map[string][]byte{"rendered.yaml": stream, "kustomization.yaml": kustomization} {
+		err = os.WriteFile(filepath.Join(dir, name), data, 0o600)
+		if err != nil {
+			return nil, fmt.Errorf("postRenderKustomize: %w", err)
+		}
+	}
+
+	return runCommand(ctx, env, c, nil, "kustomize", "build", dir)
+}
+
 // readManifests reads files and directories (recursive, *.yaml and *.yml),
 // each document stream on its own.
 func readManifests(env unitEnv, paths []string) ([][]byte, error) {
 	var docs [][]byte
 
 	for _, p := range paths {
-		files, err := yamlFiles(env.abs(p))
+		files, err := yamlFiles(abs(env.baseDir, p))
 		if err != nil {
 			return nil, err
 		}
@@ -155,8 +192,8 @@ func yamlFiles(path string) ([]string, error) {
 			return err
 		}
 
-		ext := filepath.Ext(p)
-		if !d.IsDir() && (ext == ".yaml" || ext == ".yml") {
+		ext := strings.ToLower(filepath.Ext(p))
+		if !d.IsDir() && (ext == yamlExt || ext == ".yml") {
 			files = append(files, p)
 		}
 
@@ -199,6 +236,7 @@ func runCommand(ctx context.Context, env unitEnv, c Component, stdin []byte, nam
 		"KUBERMP_NAMESPACE="+c.Namespace,
 		"KUBERMP_KUBE_VERSION="+env.kubeVersion,
 		"KUBERMP_API_VERSIONS="+strings.Join(env.apiVersions, ","),
+		"KUBERMP_CACHE_DIR="+env.charts.dir,
 	)
 
 	if stdin != nil {
@@ -212,16 +250,26 @@ func runCommand(ctx context.Context, env unitEnv, c Component, stdin []byte, nam
 
 	err := cmd.Run()
 	if err != nil {
-		return nil, fmt.Errorf("%s %s: %w\n%s", name, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("%s %s: %w\n%s", name, strings.Join(shortArgs(args), " "), err, strings.TrimSpace(stderr.String()))
+	}
+
+	if stderr.Len() > 0 && env.warn != nil {
+		env.warn(env.cluster+"/"+env.component, stderr.String())
 	}
 
 	return stdout.Bytes(), nil
 }
 
-func (e unitEnv) abs(p string) string {
-	if filepath.IsAbs(p) {
-		return p
+// shortArgs replaces the value of --api-versions, which can be hundreds of
+// entries long, in error messages.
+func shortArgs(args []string) []string {
+	short := slices.Clone(args)
+
+	for i := range len(short) - 1 {
+		if short[i] == "--api-versions" {
+			short[i+1] = fmt.Sprintf("<%d API versions>", strings.Count(short[i+1], ",")+1)
+		}
 	}
 
-	return filepath.Join(e.baseDir, p)
+	return short
 }

@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"os/exec"
@@ -47,10 +49,12 @@ func defaultCacheDir() (string, error) {
 var unsafeChars = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
 
 // get returns the path of the chart archive, downloading it on a miss.
-// Concurrent calls for the same chart wait for one download.
+// Concurrent calls for the same chart wait for one download. A failed
+// download is not remembered.
 func (c *chartCache) get(ctx context.Context, repo, chart, version string) (string, error) {
-	repoKey := unsafeChars.ReplaceAllString(strings.TrimPrefix(strings.TrimPrefix(repo, "oci://"), "https://"), "_")
-	path := filepath.Join(c.dir, "charts", repoKey, unsafeChars.ReplaceAllString(chart+"-"+version, "_")+".tgz")
+	sum := sha256.Sum256([]byte(repo + "\x00" + chart + "\x00" + version))
+	name := unsafeChars.ReplaceAllString(chart+"-"+version, "_") + "-" + hex.EncodeToString(sum[:8]) + ".tgz"
+	path := filepath.Join(c.dir, "charts", name)
 
 	c.mu.Lock()
 
@@ -62,6 +66,12 @@ func (c *chartCache) get(ctx context.Context, repo, chart, version string) (stri
 		c.mu.Unlock()
 
 		p.path, p.err = pull(ctx, path, repo, chart, version)
+		if p.err != nil {
+			c.mu.Lock()
+			delete(c.pending, path)
+			c.mu.Unlock()
+		}
+
 		close(p.done)
 	} else {
 		c.mu.Unlock()
@@ -95,10 +105,7 @@ func pull(ctx context.Context, path, repo, chart, version string) (string, error
 	}
 	defer os.RemoveAll(tmp)
 
-	args := []string{"pull", chart, "--repo", repo, "--version", version, "--destination", tmp}
-	if strings.HasPrefix(repo, "oci://") {
-		args = []string{"pull", strings.TrimSuffix(repo, "/") + "/" + chart, "--version", version, "--destination", tmp}
-	}
+	args := pullArgs(repo, chart, version, tmp)
 
 	out, err := exec.CommandContext(ctx, "helm", args...).CombinedOutput()
 	if err != nil {
@@ -112,8 +119,24 @@ func pull(ctx context.Context, path, repo, chart, version string) (string, error
 
 	err = os.Rename(files[0], path)
 	if err != nil {
-		return "", fmt.Errorf("chart cache: %w", err)
+		// Another process may have moved the same chart into place first
+		// (rename does not replace an existing file on Windows).
+		info, statErr := os.Stat(path)
+		if statErr != nil || info.Size() == 0 {
+			return "", fmt.Errorf("chart cache: %w", err)
+		}
 	}
 
 	return path, nil
+}
+
+// pullArgs returns the arguments of helm pull for a chart repository or an
+// OCI registry.
+func pullArgs(repo, chart, version, dest string) []string {
+	ref := []string{chart, "--repo", repo}
+	if strings.HasPrefix(repo, "oci://") {
+		ref = []string{strings.TrimSuffix(repo, "/") + "/" + chart}
+	}
+
+	return append(append([]string{"pull"}, ref...), "--version", version, "--destination", dest)
 }

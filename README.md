@@ -175,6 +175,21 @@ Charts are cached in `$KUBERMP_CACHE_DIR`, default `kubermp` in the user
 cache directory (`~/.cache/kubermp` on Linux). Cache it in CI to save the
 downloads.
 
+## Renovate
+
+Let [Renovate](https://docs.renovatebot.com) update the chart versions in
+`kubermp.yaml`:
+
+```json
+{
+  "extends": ["github>guettli/kubermp"]
+}
+```
+
+Renovate updates `helm.version` where `helm.repo` and `helm.chart` are set
+in the same entry. Re-render in the Renovate branch, for example with a CI
+job that runs `kubermp render` and commits the result.
+
 ## Usage
 
 <!-- usage:start -->
@@ -197,6 +212,7 @@ Flags:
   -c, --config string      Config file (default "kubermp.yaml")
   -h, --help               help for render
   -j, --jobs int           Components rendered in parallel (0: number of CPUs)
+  -v, --verbose            Print every rendered component with its duration and round
 ```
 <!-- usage:end -->
 

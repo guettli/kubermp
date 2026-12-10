@@ -6,8 +6,7 @@
 repo = "https://github.com/pre-commit/pre-commit-hooks"
 rev = "v5.0.0"
 hooks = [
-  # Golden files are compared byte by byte: a diff context line of an empty
-  # YAML line ends with a space.
+  # Golden files are compared byte by byte.
   {
     id = "trailing-whitespace",
     exclude = "^testdata/golden/"
@@ -64,7 +63,7 @@ hooks = [
     id = "go-test",
     name = "Go tests",
     language = "system",
-    entry = "go test ./...",
+    entry = "go test -race ./...",
     pass_filenames = false,
     always_run = true
   },
