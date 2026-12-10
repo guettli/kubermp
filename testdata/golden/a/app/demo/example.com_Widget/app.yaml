@@ -1,0 +1,7 @@
+# Rendered by kubermp, component app. Do not edit.
+apiVersion: example.com/v1
+kind: Widget
+metadata:
+  name: app
+  namespace: demo
+spec: {}

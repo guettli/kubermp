@@ -1,0 +1,8 @@
+{{- if .Capabilities.APIVersions.Has "example.com/v1/Widget" }}
+apiVersion: example.com/v1
+kind: Widget
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  size: 2
+{{- end }}

@@ -1,0 +1,30 @@
+components:
+  # A CRD, rendered from static YAML.
+  operator:
+    manifests: [manifests/operator]
+  # A local chart that renders a Widget only if the cluster serves the API.
+  app:
+    namespace: demo
+    helm:
+      chart: charts/app
+  # A script, its output patched by a post-render command.
+  script:
+    namespace: tools
+    command: [./scripts/configmap.sh]
+    postRender: [sed, s/PLACEHOLDER/patched/]
+clusters:
+  a:
+    kubeVersion: "1.34.0"
+    components:
+      operator: {}
+      app:
+        helm:
+          values: [values/a.yaml]
+      script: {}
+  b:
+    apiVersions: [metrics.k8s.io/v1beta1]
+    components:
+      app: {}
+      script: {}
+      kust:
+        kustomize: kustomize/base
