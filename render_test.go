@@ -750,3 +750,45 @@ func TestRender_Diff(t *testing.T) {
 		t.Fatalf("file was rewritten: %v", err)
 	}
 }
+
+func TestRender_Component(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	dir := filepath.Dir(cfg)
+	plain := filepath.Join(dir, "zz_rendered/a/plain/demo/ConfigMap/plain.yaml")
+
+	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	// Change the source of plain, render only app: plain keeps its output.
+	writeFile(t, filepath.Join(dir, "manifests/a/configmap.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: plain, namespace: demo}\ndata: {cluster: changed}\n")
+
+	code, output = runKubermp(t, "render", "-c", cfg, "--component", "app", "-v")
+	if code != 0 || strings.Contains(output, "/plain:") || !strings.Contains(output, "a/app: rendered") ||
+		!strings.Contains(output, "a/app: optional values file does not exist: values/a-missing.yaml") {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	data, err := os.ReadFile(plain)
+	if err != nil || strings.Contains(string(data), "changed") {
+		t.Fatalf("plain was rendered: %v %s", err, data)
+	}
+
+	code, output = runKubermp(t, "render", "-c", cfg, "--component", "plain", "--cluster", "a")
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	data, err = os.ReadFile(plain)
+	if err != nil || !strings.Contains(string(data), "changed") {
+		t.Fatalf("plain was not rendered: %v %s", err, data)
+	}
+
+	code, output = runKubermp(t, "render", "-c", cfg, "--component", "nope")
+	if code != 2 || !strings.Contains(output, "no cluster has the components nope") {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+}

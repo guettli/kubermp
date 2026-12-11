@@ -248,9 +248,40 @@ Let [Renovate](https://docs.renovatebot.com) update the chart versions in
 
 Renovate updates `helm.version` where `helm.repo`, `helm.chart` and
 `helm.version` are in the same entry, in files named `kubermp.yaml` or
-`kubermp.yml`. Re-render in the
-Renovate branch, for example with a CI job that runs `kubermp render` and
-commits the result.
+`kubermp.yml`.
+
+The rendered files must change with the version. This workflow renders in
+every Renovate branch and commits the result:
+
+```yaml
+# .github/workflows/renovate-render.yml
+name: renovate-render
+on:
+  push:
+    branches: ["renovate/**"]
+permissions:
+  contents: write
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          token: ${{ secrets.RENDER_TOKEN }} # see below
+      - uses: jdx/mise-action@v5
+      - run: kubermp render
+      - run: |
+          git config user.name kubermp-render
+          git config user.email kubermp-render@users.noreply.github.com
+          git add -A
+          git diff --cached --quiet || { git commit -m "kubermp render"; git push; }
+```
+
+A push with the default `GITHUB_TOKEN` starts no workflows, so CI would not
+check the rendered commit: `RENDER_TOKEN` is a token of a GitHub App or a
+fine-grained token with write access to the contents. Add
+`"gitIgnoredAuthors": ["kubermp-render@users.noreply.github.com"]` to the
+Renovate config, so Renovate still rebases the branch.
 
 ## Usage
 
@@ -264,7 +295,9 @@ Exit codes: 0 ok, 1 `render --check` or `--diff` found differences, 2 error.
 Render all components of all clusters (or of --cluster) and write each
 component to OUTDIR/CLUSTER/COMPONENT/, replacing the last render.
 Directories of components and clusters that are no longer in the config are
-removed; with --cluster, other clusters are left alone. kubermp refuses to
+removed; with --cluster, other clusters are left alone. With --component,
+only these components are rendered, nothing is removed, and the other
+components keep their last render, which also gives their CRDs. kubermp refuses to
 replace or remove a directory with a file it did not write.
 
 With --check nothing is written: kubermp lists on stderr the files that
@@ -276,14 +309,15 @@ Usage:
   kubermp render [flags]
 
 Flags:
-      --cache-dir string   Chart cache (default $KUBERMP_CACHE_DIR or the user cache directory)
-      --check              Do not write; exit 1 if the output directory is not up to date
-      --cluster strings    Render only these clusters (comma-separated)
-  -c, --config string      Config file (default "kubermp.yaml")
-      --diff               Like --check, and print a unified diff of the differences to stdout
-  -h, --help               help for render
-  -j, --jobs int           Components rendered in parallel (0: number of CPUs)
-  -v, --verbose            Print every rendered component with its duration and round, and the resources kubenorm drops
+      --cache-dir string    Chart cache (default $KUBERMP_CACHE_DIR or the user cache directory)
+      --check               Do not write; exit 1 if the output directory is not up to date
+      --cluster strings     Render only these clusters (comma-separated)
+      --component strings   Render only these components (comma-separated); the others keep their last render
+  -c, --config string       Config file (default "kubermp.yaml")
+      --diff                Like --check, and print a unified diff of the differences to stdout
+  -h, --help                help for render
+  -j, --jobs int            Components rendered in parallel (0: number of CPUs)
+  -v, --verbose             Print every rendered component with its duration and round, the resources kubenorm drops, and missing optional values files
 ```
 <!-- usage:end -->
 

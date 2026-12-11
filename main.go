@@ -74,7 +74,9 @@ func buildRenderCmd() *cobra.Command {
 		Long: `Render all components of all clusters (or of --cluster) and write each
 component to OUTDIR/CLUSTER/COMPONENT/, replacing the last render.
 Directories of components and clusters that are no longer in the config are
-removed; with --cluster, other clusters are left alone. kubermp refuses to
+removed; with --cluster, other clusters are left alone. With --component,
+only these components are rendered, nothing is removed, and the other
+components keep their last render, which also gives their CRDs. kubermp refuses to
 replace or remove a directory with a file it did not write.
 
 With --check nothing is written: kubermp lists on stderr the files that
@@ -113,10 +115,11 @@ output directory (patch -p1 -d OUTDIR).`,
 
 	cmd.Flags().StringVarP(&opts.configPath, "config", "c", "kubermp.yaml", "Config file")
 	cmd.Flags().StringSliceVar(&opts.clusters, "cluster", nil, "Render only these clusters (comma-separated)")
+	cmd.Flags().StringSliceVar(&opts.components, "component", nil, "Render only these components (comma-separated); the others keep their last render")
 	cmd.Flags().IntVarP(&opts.jobs, "jobs", "j", 0, "Components rendered in parallel (0: number of CPUs)")
 	cmd.Flags().BoolVar(&opts.check, "check", false, "Do not write; exit 1 if the output directory is not up to date")
 	cmd.Flags().BoolVar(&opts.diff, "diff", false, "Like --check, and print a unified diff of the differences to stdout")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", false, "Print every rendered component with its duration and round, and the resources kubenorm drops")
+	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", false, "Print every rendered component with its duration and round, the resources kubenorm drops, and missing optional values files")
 	cmd.Flags().StringVar(&opts.cacheDir, "cache-dir", "", "Chart cache (default $KUBERMP_CACHE_DIR or the user cache directory)")
 
 	return cmd

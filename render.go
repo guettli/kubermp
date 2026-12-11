@@ -29,6 +29,7 @@ const crdDir = "_cluster/apiextensions.k8s.io_CustomResourceDefinition"
 type renderOptions struct {
 	configPath string
 	clusters   []string // empty: all
+	components []string // empty: all
 	jobs       int
 	check      bool
 	diff       bool // with check: print a unified diff to stdout
@@ -46,6 +47,9 @@ type renderer struct {
 	normOpts *normalize.Options
 	charts   *chartCache
 	jobs     *semaphore.Weighted
+	// only lists the components to render; empty: all. The others keep
+	// their last render, and their CRDs come from it.
+	only     []string
 	verbose  bool
 	stderr   io.Writer
 	stderrMu sync.Mutex
@@ -89,6 +93,7 @@ func renderAll(ctx context.Context, opts renderOptions) error {
 		baseDir: filepath.Dir(configPath),
 		charts:  newChartCache(cacheDir),
 		jobs:    semaphore.NewWeighted(int64(opts.jobs)),
+		only:    opts.components,
 		verbose: opts.verbose,
 		stderr:  opts.stderr,
 	}
@@ -113,9 +118,15 @@ func renderAll(ctx context.Context, opts renderOptions) error {
 		return err
 	}
 
-	stale, err := staleDirs(r.outDir, cfg, clusters, len(opts.clusters) == 0)
-	if err != nil {
-		return err
+	var stale []string
+
+	if len(r.only) == 0 {
+		stale, err = staleDirs(r.outDir, cfg, clusters, len(opts.clusters) == 0)
+		if err != nil {
+			return err
+		}
+	} else if len(result) == 0 {
+		return fmt.Errorf("no cluster has the components %s", strings.Join(r.only, ", "))
 	}
 
 	return finish(r.outDir, result, stale, opts)
@@ -240,8 +251,15 @@ func (r *renderer) renderCluster(ctx context.Context, cluster string) (map[strin
 	}
 
 	units := make([]*unit, 0, len(components))
+
 	for _, name := range slices.Sorted(maps.Keys(components)) {
-		units = append(units, &unit{cluster: cluster, name: name, component: components[name]})
+		if len(r.only) == 0 || slices.Contains(r.only, name) {
+			units = append(units, &unit{cluster: cluster, name: name, component: components[name]})
+		}
+	}
+
+	if len(units) == 0 {
+		return map[string]normalize.Rendered{}, nil // none of r.only
 	}
 
 	// Before the first round, the CRDs of the last render tell the API
@@ -301,6 +319,7 @@ func (r *renderer) renderUnits(ctx context.Context, todo []*unit, crds map[strin
 				apiVersions: apiVersions,
 				charts:      r.charts,
 				log:         r.log,
+				verbose:     r.verbose,
 			}
 
 			out, err := renderSources(ctx, env, u.component)
