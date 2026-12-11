@@ -19,10 +19,11 @@ func buildConfigCmd() *cobra.Command {
 		Short: "Print the components of each cluster as kubermp renders them",
 		Long: `Print the clusters with their components as kubermp renders them: merged
 with the top-level components they extend, and with $(cluster) replaced.
-Use it to see what an extends or a cluster entry results in.`,
+Use it to see what an extends or a cluster entry results in. The output is
+a config that renders the same.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return printConfig(cmd.OutOrStdout(), configPath, clusters)
+			return printConfig(cmd.OutOrStdout(), cmd.ErrOrStderr(), configPath, clusters)
 		},
 	}
 
@@ -32,11 +33,16 @@ Use it to see what an extends or a cluster entry results in.`,
 	return cmd
 }
 
-// printConfig writes the resolved clusters of the config as YAML.
-func printConfig(w io.Writer, configPath string, names []string) error {
+// printConfig writes the config as YAML, with the components of each
+// cluster resolved and no top-level components.
+func printConfig(w, stderr io.Writer, configPath string, names []string) error {
 	cfg, err := loadConfig(configPath)
 	if err != nil {
 		return err
+	}
+
+	for _, name := range cfg.unusedComponents() {
+		fmt.Fprintf(stderr, "Warning: component %q is not used by any cluster\n", name)
 	}
 
 	names, err = selectClusters(cfg, names)
@@ -53,8 +59,10 @@ func printConfig(w io.Writer, configPath string, names []string) error {
 		}
 
 		for c, comp := range components {
-			comp.Extends = "" // already merged
-			components[c] = comp
+			if comp.Helm != nil && comp.Helm.Release == "" {
+				comp.Helm.Release = c // the default of render
+				components[c] = comp
+			}
 		}
 
 		cl := cfg.Clusters[name]
@@ -65,7 +73,11 @@ func printConfig(w io.Writer, configPath string, names []string) error {
 	enc := yaml.NewEncoder(w)
 	enc.SetIndent(2)
 
-	err = enc.Encode(map[string]any{"clusters": resolved})
+	out := *cfg
+	out.Components = nil // merged into the clusters
+	out.Clusters = resolved
+
+	err = enc.Encode(out)
 	if err != nil {
 		return fmt.Errorf("print config: %w", err)
 	}

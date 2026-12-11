@@ -247,6 +247,9 @@ commits the result.
 
 ## Usage
 
+`kubermp config [-c FILE] [--cluster X]` prints the config with the
+components of each cluster after merging, see [Config](#config).
+
 Exit codes: 0 ok, 1 `render --check` found differences, 2 error.
 
 <!-- usage:start -->
