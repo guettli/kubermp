@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	udiff "github.com/aymanbagabas/go-udiff"
 	"github.com/guettli/kubenorm/normalize"
 )
 
@@ -246,8 +247,8 @@ func hasHeader(root fs.FS, name string) bool {
 }
 
 // check compares the rendered result with the files in outDir and lists
-// the differences on w.
-func check(outDir string, result map[string]normalize.Rendered, stale []string, w io.Writer) error {
+// the differences on w. If diffOut is not nil, it gets a unified diff.
+func check(outDir string, result map[string]normalize.Rendered, stale []string, w, diffOut io.Writer) error {
 	var diffs []string
 
 	for _, d := range slices.Sorted(maps.Keys(result)) {
@@ -260,24 +261,33 @@ func check(outDir string, result map[string]normalize.Rendered, stale []string, 
 
 		for _, rel := range slices.Sorted(maps.Keys(want)) {
 			old, ok := have[rel]
+			old = bytes.ReplaceAll(old, []byte("\r\n"), []byte("\n"))
 
 			switch {
 			case !ok:
 				diffs = append(diffs, "missing: "+filepath.Join(d, rel))
-			case !bytes.Equal(bytes.ReplaceAll(old, []byte("\r\n"), []byte("\n")), want[rel]):
+				writeDiff(diffOut, filepath.Join(d, rel), nil, want[rel])
+			case !bytes.Equal(old, want[rel]):
 				diffs = append(diffs, "changed: "+filepath.Join(d, rel))
+				writeDiff(diffOut, filepath.Join(d, rel), old, want[rel])
 			}
 		}
 
 		for _, rel := range slices.Sorted(maps.Keys(have)) {
 			if _, ok := want[rel]; !ok {
 				diffs = append(diffs, "stale: "+filepath.Join(d, rel))
+				writeDiff(diffOut, filepath.Join(d, rel), have[rel], nil)
 			}
 		}
 	}
 
 	for _, d := range stale {
 		diffs = append(diffs, "stale: "+d+"/")
+
+		err := writeRemovedDiff(diffOut, outDir, d)
+		if err != nil {
+			return err
+		}
 	}
 
 	if len(diffs) == 0 {
@@ -317,4 +327,43 @@ func readTree(dir string) (map[string][]byte, error) {
 	}
 
 	return files, nil
+}
+
+// writeDiff writes a unified diff of one file to w, if w is not nil. A
+// nil from or to is a missing file.
+func writeDiff(w io.Writer, rel string, from, to []byte) {
+	if w == nil {
+		return
+	}
+
+	rel = filepath.ToSlash(rel)
+	oldName, newName := "a/"+rel, "b/"+rel
+
+	if from == nil {
+		oldName = "/dev/null"
+	}
+
+	if to == nil {
+		newName = "/dev/null"
+	}
+
+	fmt.Fprint(w, udiff.Unified(oldName, newName, string(from), string(to)))
+}
+
+// writeRemovedDiff writes the diff that removes the stale directory d.
+func writeRemovedDiff(w io.Writer, outDir, d string) error {
+	if w == nil {
+		return nil
+	}
+
+	have, err := readTree(filepath.Join(outDir, d))
+	if err != nil {
+		return err
+	}
+
+	for _, rel := range slices.Sorted(maps.Keys(have)) {
+		writeDiff(w, filepath.Join(d, rel), have[rel], nil)
+	}
+
+	return nil
 }

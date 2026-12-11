@@ -55,7 +55,7 @@ The result is committed to git and applied by a GitOps tool.
 
 The config is kubermp.yaml, see https://github.com/guettli/kubermp.
 
-Exit codes: 0 ok, 1 render --check found differences, 2 error.`,
+Exit codes: 0 ok, 1 render --check or --diff found differences, 2 error.`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -78,7 +78,9 @@ removed; with --cluster, other clusters are left alone. kubermp refuses to
 replace or remove a directory with a file it did not write.
 
 With --check nothing is written: kubermp lists on stderr the files that
-differ and exits 1 if the output directory is not up to date. Use it in CI.`,
+differ and exits 1 if the output directory is not up to date. Use it in CI.
+--diff also prints a unified diff to stdout, with paths relative to the
+output directory (patch -p1 -d OUTDIR).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if opts.cacheDir == "" {
@@ -98,6 +100,11 @@ differ and exits 1 if the output directory is not up to date. Use it in CI.`,
 				opts.jobs = runtime.NumCPU()
 			}
 
+			if opts.diff {
+				opts.check = true
+			}
+
+			opts.stdout = cmd.OutOrStdout()
 			opts.stderr = cmd.ErrOrStderr()
 
 			return renderAll(cmd.Context(), opts)
@@ -108,6 +115,7 @@ differ and exits 1 if the output directory is not up to date. Use it in CI.`,
 	cmd.Flags().StringSliceVar(&opts.clusters, "cluster", nil, "Render only these clusters (comma-separated)")
 	cmd.Flags().IntVarP(&opts.jobs, "jobs", "j", 0, "Components rendered in parallel (0: number of CPUs)")
 	cmd.Flags().BoolVar(&opts.check, "check", false, "Do not write; exit 1 if the output directory is not up to date")
+	cmd.Flags().BoolVar(&opts.diff, "diff", false, "Like --check, and print a unified diff of the differences to stdout")
 	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", false, "Print every rendered component with its duration and round, and the resources kubenorm drops")
 	cmd.Flags().StringVar(&opts.cacheDir, "cache-dir", "", "Chart cache (default $KUBERMP_CACHE_DIR or the user cache directory)")
 
