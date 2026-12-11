@@ -98,12 +98,13 @@ Point the GitOps tool of each cluster to its directory, for example a Flux
 Kustomization with `path: ./zz_rendered/prod`. kubermp writes no
 `kustomization.yaml`; Flux generates one for a directory without it.
 
-If a CRD is removed from git, Flux deletes it, and Kubernetes deletes all
-its custom resources. To keep CRDs, annotate them with a
-[kubenorm config](https://github.com/guettli/kubenorm#config) file, listed
-in `kubenorm.config`:
+With `prune: true`, Flux deletes a CRD that is removed from git, and
+Kubernetes deletes all its custom resources. To keep CRDs in the cluster,
+annotate them in a [kubenorm config](https://github.com/guettli/kubenorm#config)
+file and list it in `kubermp.yaml` with `kubenorm: {config: [kubenorm.yaml]}`:
 
 ```yaml
+# kubenorm.yaml
 setMetadata:
   - kind: CustomResourceDefinition
     annotations:
@@ -269,6 +270,6 @@ go test ./...   # go test ./... -update rewrites testdata/golden
 ## Related
 
 - [kubenorm](https://github.com/guettli/kubenorm) Normalize Kubernetes YAML files on disk. kubermp uses it.
-- [dumpall](https://github.com/guettli/dumpall) Dump all resources of a cluster into the same layout, to compare it with the rendered files.
+- [dumpall](https://github.com/guettli/dumpall) Dump all resources of a cluster as normalized YAML, to compare the cluster with the rendered files.
 - [konmon](https://github.com/guettli/konmon) Kubernetes Condition Monitor: watch all resources, keep a history in SQLite, alert via Alertmanager.
-- [Thomas WOL: Working out Loud](https://github.com/guettli/wol) Articles, projects, and insights spanning various topics in software development.
+- [wol](https://github.com/guettli/wol) Working out Loud: notes of the author.
