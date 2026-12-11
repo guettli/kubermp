@@ -1,0 +1,25 @@
+# Rendered by kubermp, component app. Do not edit.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  annotations:
+    kube-version: v1.34.0
+    metrics-api: "false"
+  name: app
+  namespace: demo
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: app
+  template:
+    metadata:
+      labels:
+        app: app
+    spec:
+      containers:
+      - image: nginx:1.27
+        name: app
+        resources:
+          requests:
+            cpu: "1"

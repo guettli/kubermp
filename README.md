@@ -1,0 +1,251 @@
+# kubermp: Kubernetes Rendered Manifests Pattern
+
+kubermp renders Helm charts, kustomizations, static YAML and the output of
+your own scripts into plain YAML files, one file per resource. You commit
+the result, and your GitOps tool (Flux, Argo CD, ...) applies exactly these
+files. This is the
+[Rendered Manifests Pattern](https://akuity.io/blog/the-rendered-manifests-pattern),
+described by Akuity, founded by the creators of Argo.
+
+kubermp calls `helm template` and `kustomize build`, and normalizes the
+result with [kubenorm](https://github.com/guettli/kubenorm).
+
+## Benefits
+
+- Every change to a cluster shows up in the pull request, including the
+  effect of a chart upgrade or a values change.
+- The diff contains only real changes: kubenorm removes defaults, Helm
+  labels and other noise, and sorts the keys.
+- Nothing is templated at deploy time. The GitOps tool applies plain files.
+- One config for several clusters, which share components or have their own.
+- Static YAML and scripts are components, just like charts.
+- Charts that check `.Capabilities.APIVersions` see the CRDs of the other
+  components, without access to a cluster.
+- Components render in parallel, and every chart version is downloaded once.
+
+## Install
+
+With [mise](https://mise.jdx.dev), together with helm and kustomize:
+
+```terminal
+mise use --pin github:guettli/kubermp@latest helm@latest kustomize@latest
+```
+
+Or download a binary from the
+[releases](https://github.com/guettli/kubermp/releases).
+
+## Example
+
+`kubermp.yaml`:
+
+```yaml
+outDir: zz_rendered # the default
+
+components:
+  cert-manager:
+    namespace: cert-manager
+    helm:
+      repo: https://charts.jetstack.io
+      chart: cert-manager
+      version: v1.21.3
+      values: [values/cert-manager.yaml]
+
+  # Static YAML: files and directories (recursive). $(cluster) is the
+  # name of the cluster.
+  base:
+    manifests: [k8s/base, k8s/$(cluster)]
+
+  # Any command that writes YAML to stdout
+  generated:
+    command: [./scripts/generate.sh]
+
+clusters:
+  prod:
+    kubeVersion: "1.34.0"
+    components:
+      cert-manager:
+        helm:
+          values: [values/prod/cert-manager.yaml] # added to the values above
+      base: {}
+      generated: {}
+      # A component of this cluster only
+      monitoring:
+        kustomize: k8s/monitoring
+
+  staging:
+    components:
+      cert-manager: {}
+      base: {}
+```
+
+`kubermp render` writes one directory per cluster and component:
+
+```text
+zz_rendered/
+  prod/
+    cert-manager/
+      cert-manager/apps_Deployment/cert-manager.yaml
+      _cluster/apiextensions.k8s.io_CustomResourceDefinition/certificates.cert-manager.io.yaml
+      ...
+    base/
+    generated/
+    monitoring/
+  staging/
+    ...
+```
+
+Point the GitOps tool of each cluster to its directory, for example a Flux
+Kustomization with `path: ./zz_rendered/prod`. kubermp writes no
+`kustomization.yaml`; Flux generates one for a directory without it.
+
+## Config
+
+A component has one or more sources. Their output is concatenated, changed
+by `postRender` and `postRenderKustomize`, and normalized into the directory
+of the component.
+
+| Field | Meaning |
+|---|---|
+| `namespace` | `helm template --namespace`, and set on namespaced resources without namespace |
+| `helm.repo` | URL of a chart repository or `oci://registry/path`. Empty: `helm.chart` is a local path |
+| `helm.chart`, `helm.version` | Chart and exact version (required for a repository) |
+| `helm.release` | Release name, default: the name of the component |
+| `helm.values` | Values files |
+| `helm.optionalValues` | Values files that are skipped if they do not exist, e.g. `values/$(cluster)/app.yaml`. Passed after `helm.values` |
+| `helm.args` | More arguments for `helm template`, e.g. `[--include-crds]`. kubermp passes `--skip-tests` |
+| `kustomize` | Directory for `kustomize build` |
+| `manifests` | Static YAML files and directories (recursive, `*.yaml`, `*.yml`) |
+| `command` | Command that writes YAML to stdout |
+| `postRender` | Command that reads the YAML on stdin and writes the changed YAML to stdout |
+| `postRenderKustomize` | A kustomization file without `resources`, e.g. with `patches`. kubermp adds the YAML as its resource and runs `kustomize build`. It can reference patch files in its directory |
+| `extends` | Name of a top-level component that this component extends |
+
+Top-level components are rendered only for the clusters that list them. A
+component of a cluster extends the top-level component of the same name, or
+the one named by `extends`: `helm.values` and `helm.args` are appended,
+other fields replace the top-level value, and a source of another type is
+added. With `extends`, one chart can be used several times in a cluster,
+for example with another `helm.release`.
+
+Per cluster, `kubeVersion` is passed to `helm template --kube-version`, and
+`apiVersions` are added to `--api-versions`, for APIs that no rendered CRD
+provides.
+
+Paths are relative to the config file, and commands run in its directory.
+`$(cluster)` in a path, argument, `namespace` or `helm.release` is replaced
+by the name of the cluster.
+Commands get the environment variables `KUBERMP_CLUSTER`,
+`KUBERMP_COMPONENT`, `KUBERMP_NAMESPACE`, `KUBERMP_KUBE_VERSION`,
+`KUBERMP_API_VERSIONS` and `KUBERMP_CACHE_DIR`.
+
+kubenorm drops some resources, for example Pods and Events; `-v` prints
+them. `kubenorm.config` lists
+[kubenorm config files](https://github.com/guettli/kubenorm#config) with
+your own rules, for example to skip resources, to set annotations, or to
+declare the kinds of a CRD that no component renders as cluster-scoped
+(`clusterScopedResources`). `kubenorm.skipOwned: true` drops resources with
+an ownerReference and resources that Kubernetes creates itself.
+
+## Checks
+
+`render` fails, and writes nothing, if
+
+- two components render the same resource,
+- a component renders no resources: an empty directory would make the
+  GitOps tool delete what it applied before,
+- a component renders a `Secret`, unless `allowSecrets: true` is set,
+- a component renders a SOPS-encrypted file: normalizing it would break it.
+
+kubermp replaces only directories in which every file was written by
+kubermp (they start with `# Rendered by kubermp`). Your own files can live
+in other directories below `outDir`, for example `zz_rendered/prod/flux-system/`.
+Before the first render, delete the output of an earlier tool. Use one
+config per `outDir`: a render removes the clusters that its config does not
+list.
+
+## CRDs
+
+`helm template` does not talk to a cluster. A chart that checks
+`.Capabilities.APIVersions`, for example to render a `ServiceMonitor` only if
+the CRD exists, would silently leave out resources. kubermp passes the API
+versions of the CRDs that the other components of the cluster render to
+`--api-versions` (and to commands as `KUBERMP_API_VERSIONS`). The CRDs of a
+component itself are not passed to it, so a chart that renders its CRDs only
+if they are missing gives a stable result. CRDs in the `crds/` directory of
+a chart are rendered only with `helm.args: [--include-crds]`.
+
+The API versions come from the last render in the output directory. If the
+CRDs change, the affected components are rendered again with the new API
+versions. kubenorm also uses the CRDs of the cluster to remove their schema
+defaults from custom resources.
+
+## Check in CI
+
+```yaml
+# .github/workflows/rendered.yml
+name: rendered
+on: pull_request
+jobs:
+  rendered:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: jdx/mise-action@v5 # installs kubermp, helm and kustomize of mise.toml
+      - run: kubermp render --check
+```
+
+Charts are cached in `$KUBERMP_CACHE_DIR`, default `kubermp` in the user
+cache directory (`~/.cache/kubermp` on Linux). Cache it in CI to save the
+downloads.
+
+## Renovate
+
+Let [Renovate](https://docs.renovatebot.com) update the chart versions in
+`kubermp.yaml`:
+
+```json
+{
+  "extends": ["github>guettli/kubermp"]
+}
+```
+
+Renovate updates `helm.version` where `helm.repo` and `helm.chart` are set
+in the same entry, not a version that a cluster sets alone. Re-render in the
+Renovate branch, for example with a CI job that runs `kubermp render` and
+commits the result.
+
+## Usage
+
+Exit codes: 0 ok, 1 `render --check` found differences, 2 error.
+
+<!-- usage:start -->
+```text
+Render all components of all clusters (or of --cluster) and write each
+component to OUTDIR/CLUSTER/COMPONENT/, replacing the last render.
+Directories of components and clusters that are no longer in the config are
+removed.
+
+With --check nothing is written: kubermp lists the files that differ and
+exits 1 if the output directory is not up to date. Use it in CI.
+
+Usage:
+  kubermp render [flags]
+
+Flags:
+      --cache-dir string   Chart cache (default $KUBERMP_CACHE_DIR or the user cache directory)
+      --check              Do not write; exit 1 if the output directory is not up to date
+      --cluster strings    Render only these clusters (comma-separated)
+  -c, --config string      Config file (default "kubermp.yaml")
+  -h, --help               help for render
+  -j, --jobs int           Components rendered in parallel (0: number of CPUs)
+  -v, --verbose            Print every rendered component with its duration and round, and the resources kubenorm drops
+```
+<!-- usage:end -->
+
+## Development
+
+```terminal
+mise install    # go, helm, kustomize, golangci-lint, prek, ...
+prek install    # git hook: tests, lint, README usage block
+go test ./...   # go test ./... -update rewrites testdata/golden
+```

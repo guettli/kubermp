@@ -1,0 +1,60 @@
+version: "2"
+linters:
+  default: all
+  disable:
+    - depguard
+    - err113
+    - exhaustruct
+    - exhaustruct_v5
+    - forbidigo
+    - gochecknoglobals
+    - gochecknoinits
+    - lll
+    - mnd
+    - nlreturn
+    - nonamedreturns
+    - perfsprint
+    - testpackage
+    - thelper
+    - varnamelen
+    - gomodguard
+    - wsl
+  settings:
+    cyclop:
+      max-complexity: 15
+    paralleltest:
+      ignore-missing: true
+    wrapcheck:
+      # Errors of the kubenorm package already carry context.
+      ignore-package-globs:
+        - github.com/guettli/kubenorm/*
+  exclusions:
+    generated: lax
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling
+    paths:
+      - third_party$
+      - builtin$
+      - examples$
+    rules:
+      # Table tests are long by nature.
+      - linters:
+          - goconst
+          - funlen
+          - wrapcheck
+        path: _test\.go
+formatters:
+  enable:
+    - gci
+    - gofmt
+    - gofumpt
+    - goimports
+  exclusions:
+    generated: lax
+    paths:
+      - third_party$
+      - builtin$
+      - examples$

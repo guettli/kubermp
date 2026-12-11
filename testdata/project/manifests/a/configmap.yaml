@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: plain
+  namespace: demo
+data:
+  cluster: a

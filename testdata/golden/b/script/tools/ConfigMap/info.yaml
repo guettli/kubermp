@@ -1,0 +1,10 @@
+# Rendered by kubermp, component script. Do not edit.
+apiVersion: v1
+data:
+  cluster: b
+  component: script
+  status: patched
+kind: ConfigMap
+metadata:
+  name: info
+  namespace: tools

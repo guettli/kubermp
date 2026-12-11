@@ -1,0 +1,12 @@
+# Tools for developing kubermp, the same versions locally and in CI
+# (jdx/mise-action). `mise install` installs them, `prek install` the git hook.
+[tools]
+betterleaks = "1.10.1"
+go = "1.27.4"
+# pre-commit replacement, runs prek.toml.
+prek = "0.4.9"
+# Run by the go-lint hook.
+golangci-lint = "2.15.0"
+# The tests render a local chart and a kustomization.
+helm = "3.20.2"
+kustomize = "5.8.3"

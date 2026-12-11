@@ -1,0 +1,8 @@
+# Rendered by kubermp, component plain. Do not edit.
+apiVersion: v1
+data:
+  cluster: b
+kind: ConfigMap
+metadata:
+  name: plain
+  namespace: demo
