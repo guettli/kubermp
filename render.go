@@ -108,6 +108,11 @@ func renderAll(ctx context.Context, opts renderOptions) error {
 		return err
 	}
 
+	err = checkComponentNames(cfg, clusters, opts.components)
+	if err != nil {
+		return err
+	}
+
 	r.normOpts, err = r.normalizeOptions()
 	if err != nil {
 		return err
@@ -125,8 +130,6 @@ func renderAll(ctx context.Context, opts renderOptions) error {
 		if err != nil {
 			return err
 		}
-	} else if len(result) == 0 {
-		return fmt.Errorf("no cluster has the components %s", strings.Join(r.only, ", "))
 	}
 
 	return finish(r.outDir, result, stale, opts)
@@ -250,14 +253,7 @@ func (r *renderer) renderCluster(ctx context.Context, cluster string) (map[strin
 		return nil, err
 	}
 
-	units := make([]*unit, 0, len(components))
-
-	for _, name := range slices.Sorted(maps.Keys(components)) {
-		if len(r.only) == 0 || slices.Contains(r.only, name) {
-			units = append(units, &unit{cluster: cluster, name: name, component: components[name]})
-		}
-	}
-
+	units := r.selectUnits(cluster, components)
 	if len(units) == 0 {
 		return map[string]normalize.Rendered{}, nil // none of r.only
 	}
@@ -265,6 +261,7 @@ func (r *renderer) renderCluster(ctx context.Context, cluster string) (map[strin
 	// Before the first round, the CRDs of the last render tell the API
 	// versions, so usually one round is enough.
 	crds := committedCRDs(filepath.Join(r.outDir, cluster), components)
+	committed := maps.Clone(crds)
 	c := r.cfg.Clusters[cluster]
 
 	for round := 1; ; round++ {
@@ -294,7 +291,63 @@ func (r *renderer) renderCluster(ctx context.Context, cluster string) (map[strin
 		}
 	}
 
+	if len(r.only) > 0 {
+		r.warnNotRendered(cluster, components, committed, crds)
+	}
+
 	return r.normalizeCluster(cluster, units, crds)
+}
+
+// selectUnits returns the units of the components to render.
+func (r *renderer) selectUnits(cluster string, components map[string]Component) []*unit {
+	units := make([]*unit, 0, len(components))
+
+	for _, name := range slices.Sorted(maps.Keys(components)) {
+		if len(r.only) == 0 || slices.Contains(r.only, name) {
+			units = append(units, &unit{cluster: cluster, name: name, component: components[name]})
+		}
+	}
+
+	return units
+}
+
+// checkComponentNames fails if a name of --component is in none of the
+// clusters.
+func checkComponentNames(cfg *Config, clusters, names []string) error {
+	for _, n := range names {
+		found := slices.ContainsFunc(clusters, func(c string) bool {
+			_, ok := cfg.Clusters[c].Components[n]
+			return ok
+		})
+		if !found {
+			return fmt.Errorf("--component: %q is in none of the clusters %s", n, strings.Join(clusters, ", "))
+		}
+	}
+
+	return nil
+}
+
+// warnNotRendered warns, with --component, about the components that were
+// not rendered but should be: they have no render yet, so the others miss
+// their CRDs, or the API versions they see have changed.
+func (r *renderer) warnNotRendered(cluster string, components map[string]Component, before, after map[string][]normalize.Resource) {
+	c := r.cfg.Clusters[cluster]
+
+	for _, name := range slices.Sorted(maps.Keys(components)) {
+		if slices.Contains(r.only, name) {
+			continue
+		}
+
+		_, err := os.Stat(filepath.Join(r.outDir, cluster, name))
+
+		switch {
+		case err != nil:
+			r.log(cluster+"/"+name, "Warning: not rendered yet, so the others do not see its CRDs; render it too")
+		case components[name].usesAPIVersions() &&
+			!slices.Equal(apiVersionsFor(c, before, name), apiVersionsFor(c, after, name)):
+			r.log(cluster+"/"+name, "Warning: the API versions it sees have changed; render it too")
+		}
+	}
 }
 
 func (r *renderer) renderUnits(ctx context.Context, todo []*unit, crds map[string][]normalize.Resource, c Cluster, round int) error {

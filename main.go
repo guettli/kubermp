@@ -75,8 +75,9 @@ func buildRenderCmd() *cobra.Command {
 component to OUTDIR/CLUSTER/COMPONENT/, replacing the last render.
 Directories of components and clusters that are no longer in the config are
 removed; with --cluster, other clusters are left alone. With --component,
-only these components are rendered, nothing is removed, and the other
-components keep their last render, which also gives their CRDs. kubermp refuses to
+only these components are rendered (not the ones that extend them) and
+nothing is removed; the other components keep their last render, and their
+CRDs are read from it. kubermp refuses to
 replace or remove a directory with a file it did not write.
 
 With --check nothing is written: kubermp lists on stderr the files that

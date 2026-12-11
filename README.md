@@ -260,7 +260,10 @@ on:
   push:
     branches: ["renovate/**"]
 permissions:
-  contents: write
+  contents: read # the push uses RENDER_TOKEN
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   render:
     runs-on: ubuntu-latest
@@ -268,20 +271,23 @@ jobs:
       - uses: actions/checkout@v6
         with:
           token: ${{ secrets.RENDER_TOKEN }} # see below
-      - uses: jdx/mise-action@v5
+      - uses: jdx/mise-action@v5 # installs kubermp, helm and kustomize of mise.toml
       - run: kubermp render
       - run: |
           git config user.name kubermp-render
-          git config user.email kubermp-render@users.noreply.github.com
+          git config user.email kubermp-render@invalid
           git add -A
           git diff --cached --quiet || { git commit -m "kubermp render"; git push; }
 ```
 
-A push with the default `GITHUB_TOKEN` starts no workflows, so CI would not
-check the rendered commit: `RENDER_TOKEN` is a token of a GitHub App or a
-fine-grained token with write access to the contents. Add
-`"gitIgnoredAuthors": ["kubermp-render@users.noreply.github.com"]` to the
-Renovate config, so Renovate still rebases the branch.
+A push with the default `GITHUB_TOKEN` starts no workflow runs, so CI would
+not check the rendered commit. `RENDER_TOKEN` is a fine-grained personal
+access token with "Contents: read and write" (or create a GitHub App token
+in the job with `actions/create-github-app-token`). Add
+`"gitIgnoredAuthors": ["kubermp-render@invalid"]` to the Renovate config, so
+Renovate keeps updating the branch. If Renovate merges automatically, make
+the CI job with `kubermp render --check` a required check, so it does not
+merge before the render commit.
 
 ## Usage
 
@@ -296,8 +302,9 @@ Render all components of all clusters (or of --cluster) and write each
 component to OUTDIR/CLUSTER/COMPONENT/, replacing the last render.
 Directories of components and clusters that are no longer in the config are
 removed; with --cluster, other clusters are left alone. With --component,
-only these components are rendered, nothing is removed, and the other
-components keep their last render, which also gives their CRDs. kubermp refuses to
+only these components are rendered (not the ones that extend them) and
+nothing is removed; the other components keep their last render, and their
+CRDs are read from it. kubermp refuses to
 replace or remove a directory with a file it did not write.
 
 With --check nothing is written: kubermp lists on stderr the files that
