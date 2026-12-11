@@ -263,6 +263,8 @@ replace or remove a directory with a file it did not write.
 
 With --check nothing is written: kubermp lists on stderr the files that
 differ and exits 1 if the output directory is not up to date. Use it in CI.
+--diff also prints a unified diff to stdout, with paths relative to the
+output directory (patch -p1 -d OUTDIR).
 
 Usage:
   kubermp render [flags]

@@ -13,10 +13,8 @@ import (
 	"strconv"
 	"strings"
 
+	udiff "github.com/aymanbagabas/go-udiff"
 	"github.com/guettli/kubenorm/normalize"
-	"github.com/hexops/gotextdiff"
-	"github.com/hexops/gotextdiff/myers"
-	"github.com/hexops/gotextdiff/span"
 )
 
 // staleDirs returns the directories below outDir that are no longer in the
@@ -331,14 +329,25 @@ func readTree(dir string) (map[string][]byte, error) {
 	return files, nil
 }
 
-// writeDiff writes a unified diff of one file to w, if w is not nil.
+// writeDiff writes a unified diff of one file to w, if w is not nil. A
+// nil from or to is a missing file.
 func writeDiff(w io.Writer, rel string, from, to []byte) {
 	if w == nil {
 		return
 	}
 
-	edits := myers.ComputeEdits(span.URIFromPath(rel), string(from), string(to))
-	fmt.Fprint(w, gotextdiff.ToUnified("a/"+rel, "b/"+rel, string(from), edits))
+	rel = filepath.ToSlash(rel)
+	oldName, newName := "a/"+rel, "b/"+rel
+
+	if from == nil {
+		oldName = "/dev/null"
+	}
+
+	if to == nil {
+		newName = "/dev/null"
+	}
+
+	fmt.Fprint(w, udiff.Unified(oldName, newName, string(from), string(to)))
 }
 
 // writeRemovedDiff writes the diff that removes the stale directory d.

@@ -3,8 +3,8 @@ module github.com/guettli/kubermp
 go 1.27.0
 
 require (
+	github.com/aymanbagabas/go-udiff v0.4.2
 	github.com/guettli/kubenorm v1.56.0
-	github.com/hexops/gotextdiff v1.0.3
 	github.com/spf13/cobra v1.10.2
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/sync v0.25.0

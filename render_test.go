@@ -674,34 +674,78 @@ func TestRender_Diff(t *testing.T) {
 		t.Fatalf("exit %d: %s", code, output)
 	}
 
-	file := filepath.Join(out, "a/plain/demo/ConfigMap/plain.yaml")
+	plain := filepath.Join(out, "a/plain/demo/ConfigMap/plain.yaml")
 
-	data, err := os.ReadFile(file)
+	data, err := os.ReadFile(plain)
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	writeFile(t, file, string(data)+"extra: line\n")
+	// changed, stale file, missing file, stale directory
+	writeFile(t, plain, string(data)+"extra: line\n")
 	writeFile(t, filepath.Join(out, "a/plain/demo/ConfigMap/old.yaml"), "# "+headerPrefix+"\nold: file\n")
 
-	code, output = runKubermp(t, "render", "-c", cfg, "--diff")
-	for _, want := range []string{
-		"--- a/a/plain/demo/ConfigMap/plain.yaml\n+++ b/a/plain/demo/ConfigMap/plain.yaml\n",
-		"-extra: line\n",
-		"-old: file\n",
-		"changed: a/plain/demo/ConfigMap/plain.yaml\n",
-	} {
-		if !strings.Contains(output, want) {
-			t.Errorf("missing %q", want)
+	err = os.Remove(filepath.Join(out, "a/script/tools/ConfigMap/info.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, filepath.Join(out, "a/gone/x/ConfigMap/g.yaml"), "# "+headerPrefix+"\ng: 1\n")
+
+	var stdout, stderr bytes.Buffer
+
+	code = run(context.Background(), []string{"render", "-c", cfg, "--diff", "--cache-dir", t.TempDir()}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("exit %d: %s%s", code, stdout.String(), stderr.String())
+	}
+
+	want := `--- a/a/plain/demo/ConfigMap/plain.yaml
++++ b/a/plain/demo/ConfigMap/plain.yaml
+@@ -6,4 +6,3 @@
+ metadata:
+   name: plain
+   namespace: demo
+-extra: line
+--- a/a/plain/demo/ConfigMap/old.yaml
++++ /dev/null
+@@ -1,2 +0,0 @@
+-# Rendered by kubermp
+-old: file
+--- /dev/null
++++ b/a/script/tools/ConfigMap/info.yaml
+@@ -0,0 +1,10 @@
++# Rendered by kubermp, component script. Do not edit.
++apiVersion: v1
++data:
++  cluster: a
++  component: script
++  status: patched
++kind: ConfigMap
++metadata:
++  name: info
++  namespace: tools
+--- a/a/gone/x/ConfigMap/g.yaml
++++ /dev/null
+@@ -1,2 +0,0 @@
+-# Rendered by kubermp
+-g: 1
+`
+	if stdout.String() != want {
+		t.Errorf("stdout:\n%s", stdout.String())
+	}
+
+	for _, line := range []string{"changed: a/plain/demo/ConfigMap/plain.yaml\n", "stale: a/plain/demo/ConfigMap/old.yaml\n", "missing: a/script/tools/ConfigMap/info.yaml\n", "stale: a/gone/\n"} {
+		if !strings.Contains(stderr.String(), line) {
+			t.Errorf("stderr misses %q:\n%s", line, stderr.String())
 		}
 	}
 
-	if code != 1 {
-		t.Fatalf("exit %d: %s", code, output)
+	if strings.Contains(stderr.String(), "+++") {
+		t.Errorf("diff on stderr:\n%s", stderr.String())
 	}
 
 	// --diff implies --check: nothing was written.
-	got, err := os.ReadFile(file)
+	got, err := os.ReadFile(plain)
 	if err != nil || !strings.Contains(string(got), "extra: line") {
 		t.Fatalf("file was rewritten: %v", err)
 	}
