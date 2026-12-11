@@ -4,7 +4,7 @@ go 1.27.0
 
 require (
 	github.com/aymanbagabas/go-udiff v0.4.2
-	github.com/guettli/kubenorm v1.56.0
+	github.com/guettli/kubenorm v1.60.0
 	github.com/invopop/jsonschema v0.14.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/spf13/cobra v1.10.2
