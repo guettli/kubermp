@@ -198,6 +198,10 @@ Charts are cached in `$KUBERMP_CACHE_DIR`, default `kubermp` in the user
 cache directory (`~/.cache/kubermp` on Linux). Cache it in CI to save the
 downloads.
 
+helm pulls `oci://` charts with the registry credentials of
+`~/.docker/config.json`. If you use only public charts and stale
+credentials make pulls fail, set `DOCKER_CONFIG` to an empty directory.
+
 ## Renovate
 
 Let [Renovate](https://docs.renovatebot.com) update the chart versions in
