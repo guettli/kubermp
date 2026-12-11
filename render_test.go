@@ -662,3 +662,47 @@ func TestRender_RewritesEditedFile(t *testing.T) {
 		t.Fatalf("%v: %s", err, data)
 	}
 }
+
+func TestRender_Diff(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	out := filepath.Join(filepath.Dir(cfg), "zz_rendered")
+
+	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	file := filepath.Join(out, "a/plain/demo/ConfigMap/plain.yaml")
+
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, file, string(data)+"extra: line\n")
+	writeFile(t, filepath.Join(out, "a/plain/demo/ConfigMap/old.yaml"), "# "+headerPrefix+"\nold: file\n")
+
+	code, output = runKubermp(t, "render", "-c", cfg, "--diff")
+	for _, want := range []string{
+		"--- a/a/plain/demo/ConfigMap/plain.yaml\n+++ b/a/plain/demo/ConfigMap/plain.yaml\n",
+		"-extra: line\n",
+		"-old: file\n",
+		"changed: a/plain/demo/ConfigMap/plain.yaml\n",
+	} {
+		if !strings.Contains(output, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+
+	if code != 1 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	// --diff implies --check: nothing was written.
+	got, err := os.ReadFile(file)
+	if err != nil || !strings.Contains(string(got), "extra: line") {
+		t.Fatalf("file was rewritten: %v", err)
+	}
+}

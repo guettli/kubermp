@@ -218,7 +218,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - uses: jdx/mise-action@v5 # installs kubermp, helm and kustomize of mise.toml
-      - run: kubermp render --check
+      - run: kubermp render --diff # --check, and print the diff
 ```
 
 Charts are cached in `$KUBERMP_CACHE_DIR`, default `kubermp` in the user
@@ -251,7 +251,7 @@ commits the result.
 `kubermp config [-c FILE] [--cluster X]` prints the config with the
 components of each cluster after merging, see [Config](#config).
 
-Exit codes: 0 ok, 1 `render --check` found differences, 2 error.
+Exit codes: 0 ok, 1 `render --check` or `--diff` found differences, 2 error.
 
 <!-- usage:start -->
 ```text
@@ -272,6 +272,7 @@ Flags:
       --check              Do not write; exit 1 if the output directory is not up to date
       --cluster strings    Render only these clusters (comma-separated)
   -c, --config string      Config file (default "kubermp.yaml")
+      --diff               Like --check, and print a unified diff of the differences to stdout
   -h, --help               help for render
   -j, --jobs int           Components rendered in parallel (0: number of CPUs)
   -v, --verbose            Print every rendered component with its duration and round, and the resources kubenorm drops

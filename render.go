@@ -31,8 +31,10 @@ type renderOptions struct {
 	clusters   []string // empty: all
 	jobs       int
 	check      bool
+	diff       bool // with check: print a unified diff to stdout
 	verbose    bool
 	cacheDir   string
+	stdout     io.Writer
 	stderr     io.Writer
 }
 
@@ -129,7 +131,12 @@ func finish(outDir string, result map[string]normalize.Rendered, stale []string,
 			fmt.Fprintf(opts.stderr, "Note: render would fail: %v\n", err)
 		}
 
-		return check(outDir, result, stale, opts.stderr)
+		var diffOut io.Writer
+		if opts.diff {
+			diffOut = opts.stdout
+		}
+
+		return check(outDir, result, stale, opts.stderr, diffOut)
 	}
 
 	if err != nil {
