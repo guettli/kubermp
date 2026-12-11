@@ -288,8 +288,8 @@ func (c *Config) resolve(name string, comp Component) (Component, error) {
 	}
 }
 
-// merge returns base, extended by override: helm values and args are
-// appended, other fields replace those of base. Sources of both are kept,
+// merge returns base, extended by override: helm values, optionalValues
+// and args are appended, other fields replace those of base. Sources of both are kept,
 // so an override that adds a source type renders both.
 func merge(base, override Component) Component {
 	m := base

@@ -627,7 +627,38 @@ func TestRender_RefusesToRemoveMixedStaleDir(t *testing.T) {
 	}
 
 	code, output = runKubermp(t, "render", "-c", cfg)
-	if code != 2 || !strings.Contains(output, "refusing to remove a/plain: a/plain/notes.txt") {
+	if code != 2 || !strings.Contains(output, "refusing to remove a/plain: it is no longer in the config, but a/plain/notes.txt") {
 		t.Fatalf("exit %d: %s", code, output)
+	}
+}
+
+// A rendered file that lost its header is not foreign: kubermp writes it
+// again.
+func TestRender_RewritesEditedFile(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	file := filepath.Join(filepath.Dir(cfg), "zz_rendered/a/plain/demo/ConfigMap/plain.yaml")
+
+	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	writeFile(t, file, "edited: true\n")
+
+	code, output = runKubermp(t, "render", "-c", cfg, "--check")
+	if code != 1 || !strings.Contains(output, "changed: a/plain/demo/ConfigMap/plain.yaml") || strings.Contains(output, "render would fail") {
+		t.Fatalf("check: exit %d: %s", code, output)
+	}
+
+	code, output = runKubermp(t, "render", "-c", cfg)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	data, err := os.ReadFile(file)
+	if err != nil || !strings.HasPrefix(string(data), "# "+headerPrefix) {
+		t.Fatalf("%v: %s", err, data)
 	}
 }

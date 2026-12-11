@@ -73,6 +73,7 @@ clusters:
         kustomize: k8s/monitoring
 
   staging:
+    kubeVersion: "1.34.0"
     components:
       cert-manager: {}
       base: {}
@@ -124,7 +125,6 @@ Top level and clusters:
 | `components` | Top-level components, used by the clusters that list them |
 | `clusters.NAME.kubeVersion` | `helm template --kube-version`. Set it: without it, helm uses its built-in default, which changes with the helm version |
 | `clusters.NAME.apiVersions` | Added to `--api-versions`, for APIs that no rendered CRD provides |
-| `clusters.NAME.components` | The components of the cluster |
 
 A component has one or more sources. Their output is concatenated, changed
 by `postRender` and `postRenderKustomize`, and normalized into the directory
@@ -134,7 +134,8 @@ of the component:
 |---|---|
 | `namespace` | `helm template --namespace`, and set on namespaced resources without namespace |
 | `helm.repo` | URL of a chart repository or `oci://registry/path`. Empty: `helm.chart` is a local path |
-| `helm.chart`, `helm.version` | Chart and exact version (required for a repository, not allowed for a local chart) |
+| `helm.chart` | Chart name, or a local path if `helm.repo` is empty |
+| `helm.version` | Exact chart version; required with `helm.repo`, not allowed without |
 | `helm.release` | Release name, default: the name of the component |
 | `helm.values` | Values files |
 | `helm.optionalValues` | Values files that are skipped if they do not exist, e.g. `values/$(cluster)/app.yaml`. Passed after `helm.values` |
@@ -159,9 +160,8 @@ Commands get the environment variables `KUBERMP_CLUSTER`,
 `KUBERMP_COMPONENT`, `KUBERMP_NAMESPACE`, `KUBERMP_KUBE_VERSION`,
 `KUBERMP_API_VERSIONS` (see [CRDs](#crds)) and `KUBERMP_CACHE_DIR`.
 
-kubenorm writes one file per resource, `NAMESPACE/GROUP_KIND/NAME.yaml`,
-with `_cluster` as the namespace of cluster-scoped resources. It drops some
-resources, for example Pods and Events; `-v` prints them.
+kubenorm drops some resources, for example Pods and Events; `-v` prints
+them.
 
 ## Checks
 
@@ -180,10 +180,11 @@ the directories of components and clusters that are no longer in the
 config. With `--cluster`, other clusters are left alone.
 
 Every file that kubermp writes starts with `# Rendered by kubermp`. kubermp
-refuses to replace or remove a directory with another file. Your own files
-can live in other directories below `outDir`, for example
+refuses to replace or remove a directory with a file it did not write. Your
+own files can live in other directories below `outDir`, for example
 `zz_rendered/prod/flux-system/`. Before the first render, delete the output
-of an earlier tool. Use one config per `outDir`.
+of an earlier tool. Use one config per `outDir`: a render removes the
+clusters that its config does not list.
 
 ## CRDs
 
@@ -238,7 +239,8 @@ Let [Renovate](https://docs.renovatebot.com) update the chart versions in
 ```
 
 Renovate updates `helm.version` where `helm.repo`, `helm.chart` and
-`helm.version` are in the same entry, in files named `kubermp.yaml`. Re-render in the
+`helm.version` are in the same entry, in files named `kubermp.yaml` or
+`kubermp.yml`. Re-render in the
 Renovate branch, for example with a CI job that runs `kubermp render` and
 commits the result.
 
@@ -254,8 +256,8 @@ Directories of components and clusters that are no longer in the config are
 removed; with --cluster, other clusters are left alone. kubermp refuses to
 replace or remove a directory with a file it did not write.
 
-With --check nothing is written: kubermp lists the files that differ on
-stderr and exits 1 if the output directory is not up to date. Use it in CI.
+With --check nothing is written: kubermp lists on stderr the files that
+differ and exits 1 if the output directory is not up to date. Use it in CI.
 
 Usage:
   kubermp render [flags]

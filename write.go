@@ -171,31 +171,32 @@ func removeLeftovers(outDir string) {
 	}
 }
 
-// checkRenderedByKubermp protects files that kubermp did not write: every
-// file in the directories that a render replaces or removes must be a
-// *.yaml file with the header of kubermp. verb is "replace" or "remove".
-func checkRenderedByKubermp(outDir, verb string, dirs []string) error {
-	for _, d := range dirs {
-		dir := filepath.Join(outDir, d)
-		root := os.DirFS(dir)
+// foreignFile returns the first file below outDir/d that kubermp did not
+// write: not a *.yaml file with the kubermp header, and not a file of
+// rendered, which kubermp writes again anyway. It returns "" if there is
+// none.
+func foreignFile(outDir, d string, rendered normalize.Rendered) (string, error) {
+	root := os.DirFS(filepath.Join(outDir, d))
+	foreign := ""
 
-		err := fs.WalkDir(root, ".", func(p string, e fs.DirEntry, err error) error {
-			if err != nil || e.IsDir() || e.Name() == dsStore {
-				return err
-			}
-
-			if !isKubermpFile(root, p, e) {
-				return fmt.Errorf("refusing to %s %s: %s is not a *.yaml file with the kubermp header; delete it, or move it out of the cluster and component directories", verb, d, filepath.Join(d, p))
-			}
-
-			return nil
-		})
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return err //nolint:wrapcheck // the error names the file
+	err := fs.WalkDir(root, ".", func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || e.Name() == dsStore {
+			return err
 		}
+
+		if _, ok := rendered[p]; ok || isKubermpFile(root, p, e) {
+			return nil
+		}
+
+		foreign = filepath.Join(d, p)
+
+		return fs.SkipAll
+	})
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", fmt.Errorf("read %s: %w", d, err)
 	}
 
-	return nil
+	return foreign, nil
 }
 
 // dsStore is written by the macOS Finder; it does not protect a directory.

@@ -116,28 +116,55 @@ func renderAll(ctx context.Context, opts renderOptions) error {
 		return err
 	}
 
+	return finish(r.outDir, result, stale, opts)
+}
+
+// finish writes the result, or with --check compares it with outDir.
+func finish(outDir string, result map[string]normalize.Rendered, stale []string, opts renderOptions) error {
+	err := checkOwnFiles(outDir, result, stale)
+
 	if opts.check {
-		// A file without the header shows up as changed or stale.
-		return check(r.outDir, result, stale, opts.stderr)
+		// --check lists the files anyway; say why render would fail.
+		if err != nil {
+			fmt.Fprintf(opts.stderr, "Note: render would fail: %v\n", err)
+		}
+
+		return check(outDir, result, stale, opts.stderr)
 	}
 
-	err = checkOwnFiles(r.outDir, result, stale)
 	if err != nil {
 		return err
 	}
 
-	return write(r.outDir, result, stale)
+	return write(outDir, result, stale)
 }
 
 // checkOwnFiles refuses to replace or remove a directory with a file that
 // kubermp did not write.
 func checkOwnFiles(outDir string, result map[string]normalize.Rendered, stale []string) error {
-	err := checkRenderedByKubermp(outDir, "replace", slices.Sorted(maps.Keys(result)))
-	if err != nil {
-		return err
+	for _, d := range slices.Sorted(maps.Keys(result)) {
+		f, err := foreignFile(outDir, d, result[d])
+		if err != nil {
+			return err
+		}
+
+		if f != "" {
+			return fmt.Errorf("refusing to replace %s: %s was not written by kubermp; delete it, or move it out of the cluster and component directories", d, f)
+		}
 	}
 
-	return checkRenderedByKubermp(outDir, "remove", stale)
+	for _, d := range stale {
+		f, err := foreignFile(outDir, d, nil)
+		if err != nil {
+			return err
+		}
+
+		if f != "" {
+			return fmt.Errorf("refusing to remove %s: it is no longer in the config, but %s was not written by kubermp; delete it, or delete the kubermp files in %s to keep the directory", d, f, d)
+		}
+	}
+
+	return nil
 }
 
 func selectClusters(cfg *Config, names []string) ([]string, error) {

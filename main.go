@@ -77,8 +77,8 @@ Directories of components and clusters that are no longer in the config are
 removed; with --cluster, other clusters are left alone. kubermp refuses to
 replace or remove a directory with a file it did not write.
 
-With --check nothing is written: kubermp lists the files that differ on
-stderr and exits 1 if the output directory is not up to date. Use it in CI.`,
+With --check nothing is written: kubermp lists on stderr the files that
+differ and exits 1 if the output directory is not up to date. Use it in CI.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if opts.cacheDir == "" {
