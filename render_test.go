@@ -197,7 +197,13 @@ func TestRender_RefusesToRemoveOtherFiles(t *testing.T) {
 	notes := filepath.Join(filepath.Dir(cfg), "zz_rendered", "a", "app", "notes.txt")
 	writeFile(t, notes, "mine\n")
 
-	code, output := runKubermp(t, "render", "-c", cfg)
+	// --check writes nothing, so it lists the file instead of refusing.
+	code, output := runKubermp(t, "render", "-c", cfg, "--check")
+	if code != 1 || !strings.Contains(output, "stale: a/app/notes.txt") {
+		t.Fatalf("check: exit %d: %s", code, output)
+	}
+
+	code, output = runKubermp(t, "render", "-c", cfg)
 	if code != 2 || !strings.Contains(output, "refusing to replace") {
 		t.Fatalf("exit %d: %s", code, output)
 	}
@@ -473,6 +479,11 @@ metadata: {name: kept, namespace: d}
 `)
 
 	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 0 || strings.Contains(output, "skipped") {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	code, output = runKubermp(t, "render", "-c", cfg, "-v")
 	if code != 0 || !strings.Contains(output, "a/k: skipped d/Pod/p.yaml") {
 		t.Fatalf("exit %d: %s", code, output)
 	}
@@ -500,9 +511,10 @@ func TestRender_PostRenderKustomize(t *testing.T) {
 	dir := filepath.Dir(cfg)
 	writeFile(t, cfg, "clusters:\n  a:\n    components:\n      k:\n        manifests: [m.yaml]\n        postRenderKustomize: patches/kustomization.yaml\n")
 	writeFile(t, filepath.Join(dir, "m.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c, namespace: d}\ndata: {k: old}\n")
-	// A leading "---" and a patch in a file next to the kustomization.
-	writeFile(t, filepath.Join(dir, "patches/kustomization.yaml"), "---\npatches:\n  - path: patch.yaml\n")
+	// A leading "---" and patches next to the kustomization and below it.
+	writeFile(t, filepath.Join(dir, "patches/kustomization.yaml"), "---\npatches:\n  - path: patch.yaml\n  - path: sub/patch.yaml\n")
 	writeFile(t, filepath.Join(dir, "patches/patch.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c, namespace: d}\ndata: {k: new}\n")
+	writeFile(t, filepath.Join(dir, "patches/sub/patch.yaml"), "apiVersion: v1\nkind: ConfigMap\nmetadata: {name: c, namespace: d}\ndata: {k2: sub}\n")
 
 	code, output := runKubermp(t, "render", "-c", cfg)
 	if code != 0 {
@@ -510,7 +522,7 @@ func TestRender_PostRenderKustomize(t *testing.T) {
 	}
 
 	data, err := os.ReadFile(filepath.Join(dir, "zz_rendered/a/k/d/ConfigMap/c.yaml"))
-	if err != nil || !strings.Contains(string(data), "k: new") {
+	if err != nil || !strings.Contains(string(data), "k: new") || !strings.Contains(string(data), "k2: sub") {
 		t.Fatalf("%v: %s", err, data)
 	}
 

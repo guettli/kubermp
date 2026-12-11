@@ -95,7 +95,8 @@ zz_rendered/
 ```
 
 Point the GitOps tool of each cluster to its directory, for example a Flux
-Kustomization with `path: ./zz_rendered/prod`.
+Kustomization with `path: ./zz_rendered/prod`. kubermp writes no
+`kustomization.yaml`; Flux generates one for a directory without it.
 
 ## Config
 
@@ -110,12 +111,13 @@ of the component.
 | `helm.chart`, `helm.version` | Chart and exact version (required for a repository) |
 | `helm.release` | Release name, default: the name of the component |
 | `helm.values` | Values files |
+| `helm.optionalValues` | Values files that are skipped if they do not exist, e.g. `values/$(cluster)/app.yaml`. Passed after `helm.values` |
 | `helm.args` | More arguments for `helm template`, e.g. `[--include-crds]`. kubermp passes `--skip-tests` |
 | `kustomize` | Directory for `kustomize build` |
 | `manifests` | Static YAML files and directories (recursive, `*.yaml`, `*.yml`) |
 | `command` | Command that writes YAML to stdout |
 | `postRender` | Command that reads the YAML on stdin and writes the changed YAML to stdout |
-| `postRenderKustomize` | A kustomization file without `resources`, e.g. with `patches`. kubermp adds the YAML as its resource and runs `kustomize build`. Patch files next to it can be referenced |
+| `postRenderKustomize` | A kustomization file without `resources`, e.g. with `patches`. kubermp adds the YAML as its resource and runs `kustomize build`. It can reference patch files in its directory |
 | `extends` | Name of a top-level component that this component extends |
 
 Top-level components are rendered only for the clusters that list them. A
@@ -136,8 +138,8 @@ Commands get the environment variables `KUBERMP_CLUSTER`,
 `KUBERMP_COMPONENT`, `KUBERMP_NAMESPACE`, `KUBERMP_KUBE_VERSION`,
 `KUBERMP_API_VERSIONS` and `KUBERMP_CACHE_DIR`.
 
-kubenorm drops some resources, for example Pods and Events. kubermp prints
-every dropped resource. `kubenorm.config` lists
+kubenorm drops some resources, for example Pods and Events; `-v` prints
+them. `kubenorm.config` lists
 [kubenorm config files](https://github.com/guettli/kubenorm#config) with
 your own rules, for example to skip resources, to set annotations, or to
 declare the kinds of a CRD that no component renders as cluster-scoped
@@ -146,7 +148,7 @@ an ownerReference and resources that Kubernetes creates itself.
 
 ## Checks
 
-A render fails, and writes nothing, if
+`render` fails, and writes nothing, if
 
 - two components render the same resource,
 - a component renders no resources: an empty directory would make the
@@ -236,7 +238,7 @@ Flags:
   -c, --config string      Config file (default "kubermp.yaml")
   -h, --help               help for render
   -j, --jobs int           Components rendered in parallel (0: number of CPUs)
-  -v, --verbose            Print every rendered component with its duration and round
+  -v, --verbose            Print every rendered component with its duration and round, and the resources kubenorm drops
 ```
 <!-- usage:end -->
 

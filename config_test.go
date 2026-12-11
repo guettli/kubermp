@@ -107,9 +107,10 @@ func TestUnusedComponents(t *testing.T) {
 	t.Parallel()
 
 	cfg := &Config{
-		Components: map[string]Component{"base": {}, "foo": {}, "idle": {}},
+		Components: map[string]Component{"base": {}, "foo": {}, "idle": {}, "mid": {Extends: "root"}, "root": {}},
 		Clusters: map[string]Cluster{"a": {Components: map[string]Component{
 			"foo": {Extends: "base"}, // extends wins over the top-level foo
+			"mid": {},                // the top-level mid extends root
 		}}},
 	}
 

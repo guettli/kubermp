@@ -107,7 +107,7 @@ exits 1 if the output directory is not up to date. Use it in CI.`,
 	cmd.Flags().StringSliceVar(&opts.clusters, "cluster", nil, "Render only these clusters (comma-separated)")
 	cmd.Flags().IntVarP(&opts.jobs, "jobs", "j", 0, "Components rendered in parallel (0: number of CPUs)")
 	cmd.Flags().BoolVar(&opts.check, "check", false, "Do not write; exit 1 if the output directory is not up to date")
-	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", false, "Print every rendered component with its duration and round")
+	cmd.Flags().BoolVarP(&opts.verbose, "verbose", "v", false, "Print every rendered component with its duration and round, and the resources kubenorm drops")
 	cmd.Flags().StringVar(&opts.cacheDir, "cache-dir", "", "Chart cache (default $KUBERMP_CACHE_DIR or the user cache directory)")
 
 	return cmd

@@ -116,13 +116,14 @@ func renderAll(ctx context.Context, opts renderOptions) error {
 		return err
 	}
 
+	if opts.check {
+		// A file without the header shows up as changed.
+		return check(r.outDir, result, stale, opts.stderr)
+	}
+
 	err = checkRenderedByKubermp(r.outDir, append(slices.Sorted(maps.Keys(result)), stale...))
 	if err != nil {
 		return err
-	}
-
-	if opts.check {
-		return check(r.outDir, result, stale, opts.stderr)
 	}
 
 	return write(r.outDir, result, stale)
@@ -207,7 +208,7 @@ func (r *renderer) renderCluster(ctx context.Context, cluster string) (map[strin
 		todo := make([]*unit, 0, len(units))
 
 		for _, u := range units {
-			if !u.rendered || !slices.Equal(u.apiVersions, apiVersionsFor(c, crds, u.name)) {
+			if !u.rendered || u.component.usesAPIVersions() && !slices.Equal(u.apiVersions, apiVersionsFor(c, crds, u.name)) {
 				todo = append(todo, u)
 			}
 		}
@@ -411,9 +412,8 @@ func (r *renderer) normalizeCluster(cluster string, units []*unit, crds map[stri
 	return result, nil
 }
 
-// reportSkipped prints the resources that kubenorm drops (Pods, Events,
-// skip rules of the config, ...): they are missing in the output, so the
-// GitOps tool would delete them. SOPS-encrypted documents are an error:
+// reportSkipped prints, with --verbose, the resources that kubenorm drops
+// (Pods, Events, skip rules of the config, ...). SOPS-encrypted documents are an error:
 // normalizing them would break their MAC.
 func (r *renderer) reportSkipped(u *unit, skipped []normalize.Skipped) error {
 	for _, s := range skipped {
@@ -422,7 +422,9 @@ func (r *renderer) reportSkipped(u *unit, skipped []normalize.Skipped) error {
 			return fmt.Errorf("%s is SOPS-encrypted: kubermp cannot normalize it; apply encrypted files from outside the output directory", res.RelPath())
 		}
 
-		r.warn(u.cluster+"/"+u.name, "skipped "+res.RelPath()+": "+s.String())
+		if r.verbose {
+			r.warn(u.cluster+"/"+u.name, "skipped "+res.RelPath()+": "+s.String())
+		}
 	}
 
 	return nil

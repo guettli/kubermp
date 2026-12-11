@@ -104,6 +104,9 @@ type HelmSource struct {
 
 	Values []string `yaml:"values,omitempty"`
 
+	// OptionalValues are passed after Values, if the file exists.
+	OptionalValues []string `yaml:"optionalValues,omitempty"`
+
 	// Args are passed to helm template, e.g. ["--include-crds"].
 	Args []string `yaml:"args,omitempty"`
 }
@@ -197,6 +200,11 @@ func (c *Config) unusedComponents() []string {
 		}
 
 		used[name] = true
+
+		// A top-level component of the same name can extend another one.
+		if top, ok := c.Components[name]; ok && depth == 0 && top.Extends != "" {
+			mark(name, top, depth+1)
+		}
 	}
 
 	for _, cl := range c.Clusters {
@@ -314,6 +322,7 @@ func merge(base, override Component) Component {
 			setIfNotEmpty(&h.Release, o.Release)
 
 			h.Values = append(slices.Clone(h.Values), o.Values...)
+			h.OptionalValues = append(slices.Clone(h.OptionalValues), o.OptionalValues...)
 			h.Args = append(slices.Clone(h.Args), o.Args...)
 			m.Helm = &h
 		}
@@ -357,11 +366,19 @@ func expandCluster(c Component, cluster string) Component {
 		h.Chart = r.Replace(h.Chart)
 		h.Release = r.Replace(h.Release)
 		h.Values = all(h.Values)
+		h.OptionalValues = all(h.OptionalValues)
 		h.Args = all(h.Args)
 		c.Helm = &h
 	}
 
 	return c
+}
+
+// usesAPIVersions reports whether the output can depend on the API
+// versions: helm gets them as --api-versions, commands as
+// KUBERMP_API_VERSIONS.
+func (c Component) usesAPIVersions() bool {
+	return c.Helm != nil || len(c.Command) > 0 || len(c.PostRender) > 0
 }
 
 func (c Component) hasSource() bool {

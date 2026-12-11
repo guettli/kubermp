@@ -22,7 +22,7 @@ clusters:
       operator: {}
       app:
         helm:
-          values: [values/a.yaml]
+          optionalValues: [values/$(cluster).yaml, values/$(cluster)-missing.yaml]
       script: {}
       plain: {}
   b:

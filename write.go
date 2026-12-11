@@ -185,7 +185,7 @@ func checkRenderedByKubermp(outDir string, dirs []string) error {
 			}
 
 			if !isKubermpFile(root, p, e) {
-				return fmt.Errorf("refusing to replace %s: %s was not written by kubermp; move it to a directory that is not a cluster or component", d, filepath.Join(d, p))
+				return fmt.Errorf("refusing to replace %s: %s was not written by kubermp, or was edited; delete it, or move it to a directory that is not a cluster or component", d, filepath.Join(d, p))
 			}
 
 			return nil

@@ -119,6 +119,17 @@ func renderHelm(ctx context.Context, env unitEnv, c Component) ([]byte, error) {
 		args = append(args, "--values", abs(env.baseDir, v))
 	}
 
+	for _, v := range h.OptionalValues {
+		path := abs(env.baseDir, v)
+
+		_, err := os.Stat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+
+		args = append(args, "--values", path)
+	}
+
 	if env.kubeVersion != "" {
 		args = append(args, "--kube-version", env.kubeVersion)
 	}
@@ -133,8 +144,8 @@ func renderHelm(ctx context.Context, env unitEnv, c Component) ([]byte, error) {
 }
 
 // postRenderKustomize builds the kustomization file with the rendered YAML
-// as its only resource. The files next to it are copied, so it can
-// reference patch files.
+// as its only resource. Its directory is copied, so it can reference patch
+// files in it.
 func postRenderKustomize(ctx context.Context, env unitEnv, c Component, stream []byte) ([]byte, error) {
 	file := abs(env.baseDir, c.PostRenderKustomize)
 
@@ -148,31 +159,38 @@ func postRenderKustomize(ctx context.Context, env unitEnv, c Component, stream [
 
 const renderedFile = "kubermp-rendered.yaml"
 
-// copySiblings copies the regular files of src (not its subdirectories)
-// to dst.
-func copySiblings(src, dst string) error {
-	entries, err := os.ReadDir(src)
-	if err != nil {
-		return err //nolint:wrapcheck // wrapped by the caller
-	}
+// copyDir copies the regular files below src to dst, without hidden
+// directories such as .git.
+func copyDir(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, e fs.DirEntry, err error) error { //nolint:wrapcheck // wrapped by the caller
+		if err != nil {
+			return err
+		}
 
-	for _, e := range entries {
+		rel, err := filepath.Rel(src, p)
+		if err != nil {
+			return err //nolint:wrapcheck // wrapped by the caller
+		}
+
+		if e.IsDir() {
+			if rel != "." && isHidden(e.Name()) {
+				return filepath.SkipDir
+			}
+
+			return os.MkdirAll(filepath.Join(dst, rel), 0o700)
+		}
+
 		if !e.Type().IsRegular() {
-			continue
+			return nil
 		}
 
-		data, err := os.ReadFile(filepath.Join(src, e.Name()))
+		data, err := os.ReadFile(p) //nolint:gosec // p comes from WalkDir below src
 		if err != nil {
 			return err //nolint:wrapcheck // wrapped by the caller
 		}
 
-		err = os.WriteFile(filepath.Join(dst, e.Name()), data, 0o600) //nolint:gosec // e.Name() is a plain file name from ReadDir
-		if err != nil {
-			return err //nolint:wrapcheck // wrapped by the caller
-		}
-	}
-
-	return nil
+		return os.WriteFile(filepath.Join(dst, rel), data, 0o600) //nolint:gosec // rel comes from WalkDir below src
+	})
 }
 
 func buildPostRenderKustomize(ctx context.Context, env unitEnv, c Component, file string, stream []byte) ([]byte, error) {
@@ -204,7 +222,7 @@ func buildPostRenderKustomize(ctx context.Context, env unitEnv, c Component, fil
 	}
 	defer os.RemoveAll(dir)
 
-	err = copySiblings(filepath.Dir(file), dir)
+	err = copyDir(filepath.Dir(file), dir)
 	if err != nil {
 		return nil, err
 	}
