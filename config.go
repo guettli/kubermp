@@ -19,112 +19,112 @@ const defaultOutDir = "zz_rendered"
 // maxExtends limits chains of components that extend each other.
 const maxExtends = 10
 
-// Config is the content of kubermp.yaml.
+// Config is the content of kubermp.yaml. The field comments are the
+// descriptions of kubermp.schema.json, so they use the YAML names.
 type Config struct {
-	// OutDir receives one directory per cluster, relative to the config file.
-	OutDir string `yaml:"outDir,omitempty"`
+	// Directory for the output, one subdirectory per cluster, relative to
+	// the config file. Default: zz_rendered.
+	OutDir string `jsonschema:"default=zz_rendered" yaml:"outDir,omitempty"`
 
-	// AllowSecrets allows core/v1 Secrets in the output. They hold
-	// credentials, which do not belong in git.
+	// Allow core/v1 Secrets in the output. They hold credentials, which do
+	// not belong in git.
 	AllowSecrets bool `yaml:"allowSecrets,omitempty"`
 
-	// Kubenorm holds the options of the normalization.
+	// Options of the normalization with kubenorm.
 	Kubenorm KubenormConfig `yaml:"kubenorm,omitempty"`
 
-	// Components can be used by several clusters.
+	// Components that clusters can use. A cluster renders only the
+	// components it lists.
 	Components map[string]Component `yaml:"components,omitempty"`
 
-	// Clusters maps the cluster name to its components.
+	// The clusters, by name. Each gets a directory in outDir.
 	Clusters map[string]Cluster `jsonschema:"required" yaml:"clusters"`
 }
 
 // KubenormConfig holds the options of kubenorm.
 type KubenormConfig struct {
-	// Config are kubenorm config files, merged with the common config of
-	// kubenorm.
+	// kubenorm config files, merged with the common config of kubenorm.
 	Config []string `yaml:"config,omitempty"`
 
-	// SkipOwned drops resources with an ownerReference and resources that
-	// Kubernetes creates itself.
+	// Drop resources with an ownerReference and resources that Kubernetes
+	// creates itself.
 	SkipOwned bool `yaml:"skipOwned,omitempty"`
 }
 
 // Cluster is one target cluster.
 type Cluster struct {
-	// KubeVersion is passed to helm template --kube-version.
+	// Passed to helm template --kube-version. Quote it: "1.34.0".
 	KubeVersion string `yaml:"kubeVersion,omitempty"`
 
-	// APIVersions are passed to helm template --api-versions, in addition to
-	// the API versions of the rendered CRDs. Use it for APIs that no
-	// rendered CRD provides (aggregated APIs, CRDs installed by others).
+	// Passed to helm template --api-versions, in addition to the API
+	// versions of the rendered CRDs. For APIs that no rendered CRD
+	// provides (aggregated APIs, CRDs installed by others).
 	APIVersions []string `yaml:"apiVersions,omitempty"`
 
-	// Components maps the name of a component to its settings. An entry
-	// with the name of a top-level component extends it.
+	// The components of the cluster, by name. An entry with the name of a
+	// top-level component extends it; an empty entry uses it as it is.
 	Components map[string]Component `jsonschema:"required" yaml:"components"`
 }
 
 // Component is rendered into its own directory per cluster. Its sources
-// are rendered, their output is concatenated, piped through PostRender and
-// PostRenderKustomize, and normalized.
+// are rendered, their output is concatenated, piped through postRender and
+// postRenderKustomize, and normalized.
 type Component struct {
-	// Extends names a top-level component that this one extends, like a
-	// cluster component extends the top-level component of the same name.
+	// Name of a top-level component that this one extends: helm values,
+	// optionalValues and args are appended, other fields replace it.
 	Extends string `yaml:"extends,omitempty"`
 
-	// Namespace is passed to helm template --namespace and set on
-	// namespaced resources without namespace.
+	// Passed to helm template --namespace, and set on namespaced resources
+	// without namespace.
 	Namespace string `yaml:"namespace,omitempty"`
 
-	// Helm renders a chart with helm template.
+	// Render a chart with helm template.
 	Helm *HelmSource `yaml:"helm,omitempty"`
 
-	// Kustomize is a directory for kustomize build.
+	// Directory for kustomize build.
 	Kustomize string `yaml:"kustomize,omitempty"`
 
-	// Manifests are static YAML files and directories (recursive, *.yaml
-	// and *.yml).
+	// Static YAML files and directories (recursive, *.yaml and *.yml).
 	Manifests []string `yaml:"manifests,omitempty"`
 
-	// Command writes YAML to stdout. It runs in the directory of the
+	// Command that writes YAML to stdout. It runs in the directory of the
 	// config file and gets KUBERMP_CLUSTER, KUBERMP_COMPONENT, ... in the
 	// environment.
-	Command []string `yaml:"command,omitempty"`
+	Command []string `jsonschema:"minItems=1" yaml:"command,omitempty"`
 
-	// PostRender is a command that reads the rendered YAML on stdin and
-	// writes the changed YAML to stdout.
-	PostRender []string `yaml:"postRender,omitempty"`
+	// Command that reads the rendered YAML on stdin and writes the changed
+	// YAML to stdout.
+	PostRender []string `jsonschema:"minItems=1" yaml:"postRender,omitempty"`
 
-	// PostRenderKustomize is a kustomization file without resources:
-	// kubermp adds the rendered YAML as its resource and runs kustomize
-	// build, for patches that a chart has no value for. Runs after
-	// PostRender.
+	// Kustomization file without resources, e.g. with patches: kubermp adds
+	// the rendered YAML as its resource and runs kustomize build in a copy
+	// of the file's directory. Runs after postRender.
 	PostRenderKustomize string `yaml:"postRenderKustomize,omitempty"`
 }
 
 // HelmSource renders a Helm chart with helm template.
 type HelmSource struct {
-	// Repo is the URL of a chart repository, or oci://registry/path. Empty:
-	// Chart is a local directory or .tgz.
+	// URL of a chart repository (https://, http://) or oci://registry/path.
+	// Empty: chart is a local directory or .tgz.
 	Repo string `yaml:"repo,omitempty"`
 
-	// Chart is the chart name, or a local path if Repo is empty.
+	// Chart name, or a local path if repo is empty.
 	Chart string `yaml:"chart,omitempty"`
 
-	// Version is the exact chart version; required with Repo, not allowed
+	// Exact chart version like 1.2.3; required with repo, not allowed
 	// without.
 	Version string `yaml:"version,omitempty"`
 
-	// Release defaults to the name of the component.
+	// Release name. Default: the name of the component.
 	Release string `yaml:"release,omitempty"`
 
-	// Values are values files.
+	// Values files.
 	Values []string `yaml:"values,omitempty"`
 
-	// OptionalValues are passed after Values, if the file exists.
+	// Values files, passed after values, skipped if they do not exist.
 	OptionalValues []string `yaml:"optionalValues,omitempty"`
 
-	// Args are passed to helm template, e.g. ["--include-crds"].
+	// More arguments for helm template, e.g. [--include-crds].
 	Args []string `yaml:"args,omitempty"`
 }
 

@@ -24,7 +24,7 @@ clusters:
       app:
         helm:
           optionalValues: [values/$(cluster).yaml, values/$(cluster)-missing.yaml]
-      script: {}
+      script: # no value: the top-level component as it is
       plain: {}
   b:
     kubeVersion: "1.35.0"

@@ -19,27 +19,7 @@ const schemaFile = "kubermp.schema.json"
 func TestSchema(t *testing.T) {
 	t.Parallel()
 
-	r := &jsonschema.Reflector{
-		FieldNameTag:               "yaml",
-		RequiredFromJSONSchemaTags: true, // nothing is required by omitempty
-		DoNotReference:             false,
-	}
-
-	err := r.AddGoComments("github.com/guettli/kubermp", "./")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	s := r.Reflect(&Config{})
-	s.ID = "https://raw.githubusercontent.com/guettli/kubermp/main/" + schemaFile
-	s.Title = "kubermp.yaml"
-
-	want, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	want = append(want, '\n')
+	want := generateSchema(t)
 
 	if *update {
 		err := os.WriteFile(schemaFile, want, 0o600)
@@ -54,6 +34,67 @@ func TestSchema(t *testing.T) {
 	}
 }
 
+// generateSchema returns the schema of Config.
+func generateSchema(t *testing.T) []byte {
+	t.Helper()
+
+	r := &jsonschema.Reflector{
+		FieldNameTag:               "yaml",
+		RequiredFromJSONSchemaTags: true, // nothing is required by omitempty
+	}
+
+	err := r.AddGoComments("github.com/guettli/kubermp", "./")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	s := r.Reflect(&Config{})
+	s.ID = "https://raw.githubusercontent.com/guettli/kubermp/main/" + schemaFile
+	s.Title = "kubermp config"
+
+	refine(s)
+
+	want, err := json.MarshalIndent(s, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return append(want, '\n')
+}
+
+// refine adds what the Go types cannot express, and makes the
+// descriptions read well in editors.
+func refine(s *jsonschema.Schema) {
+	names := &jsonschema.Schema{Pattern: nameRegex.String()}
+	def := s.Definitions
+
+	// `app:` without a value uses the top-level component as it is.
+	clusterComponents := def["Cluster"].Properties.Value("components")
+	clusterComponents.AdditionalProperties = &jsonschema.Schema{AnyOf: []*jsonschema.Schema{
+		{Ref: "#/$defs/Component"}, {Type: "null"},
+	}}
+	clusterComponents.PropertyNames = names
+	clusterComponents.MinProperties = new(uint64(1))
+
+	clusters := def["Config"].Properties.Value("clusters")
+	clusters.PropertyNames = names
+	clusters.MinProperties = new(uint64(1))
+
+	def["Config"].Properties.Value("components").PropertyNames = names
+	def["HelmSource"].Properties.Value("repo").Pattern = "^(https?|oci)://"
+	def["HelmSource"].Properties.Value("version").Pattern = versionRegex.String()
+
+	// One paragraph per description: editors show a line break of the Go
+	// comment as a new paragraph.
+	for _, d := range def {
+		d.Description = strings.Join(strings.Fields(d.Description), " ")
+
+		for pair := d.Properties.Oldest(); pair != nil; pair = pair.Next() {
+			pair.Value.Description = strings.Join(strings.Fields(pair.Value.Description), " ")
+		}
+	}
+}
+
 // The configs of the test project and of the README pass the schema, and a
 // typo does not.
 func TestSchema_Validates(t *testing.T) {
@@ -61,7 +102,7 @@ func TestSchema_Validates(t *testing.T) {
 
 	c := validator.NewCompiler()
 
-	schema, err := validator.UnmarshalJSON(bytes.NewReader(mustRead(t, schemaFile)))
+	schema, err := validator.UnmarshalJSON(bytes.NewReader(generateSchema(t)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +118,12 @@ func TestSchema_Validates(t *testing.T) {
 	}
 
 	readme := string(mustRead(t, "README.md"))
+
 	start := strings.Index(readme, "```yaml\n# yaml-language-server")
+	if start < 0 {
+		t.Fatal("README.md: no yaml example with the schema comment")
+	}
+
 	end := strings.Index(readme[start:], "\n```\n")
 
 	for name, doc := range map[string]string{
@@ -90,9 +136,17 @@ func TestSchema_Validates(t *testing.T) {
 		}
 	}
 
-	err = sch.Validate(yamlToJSON(t, "clusters: {a: {components: {x: {manifest: [m]}}}}"))
-	if err == nil {
-		t.Error("typo manifest: no error")
+	for _, bad := range []string{
+		"clusters: {a: {components: {x: {manifest: [m]}}}}",                                   // typo
+		"clusters: {A: {components: {x: {manifests: [m]}}}}",                                  // name
+		"clusters: {a: {components: {}}}",                                                     // empty
+		"clusters: {a: {components: {x: {command: []}}}}",                                     // empty command
+		"clusters: {a: {components: {x: {helm: {repo: ftp://r, chart: c, version: 1.0.0}}}}}", // scheme
+		"clusters: {a: {components: {x: {helm: {repo: oci://r, chart: c, version: ^1.0}}}}}",  // range
+	} {
+		if sch.Validate(yamlToJSON(t, bad)) == nil {
+			t.Errorf("%s: no error", bad)
+		}
 	}
 }
 
