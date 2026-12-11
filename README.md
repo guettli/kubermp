@@ -16,7 +16,9 @@ result with [kubenorm](https://github.com/guettli/kubenorm).
   effect of a chart upgrade or a values change.
 - The diff contains only real changes: kubenorm removes defaults, Helm
   labels and other noise, and sorts the keys.
-- Nothing is templated at deploy time. The GitOps tool applies plain files.
+- Nothing is templated at deploy time. The GitOps tool applies plain files,
+  so there are no surprises when Argo CD or Flux syncs: what you reviewed in
+  the pull request is exactly what lands in the cluster.
 - One config for several clusters, which share components or have their own.
 - Static YAML and scripts are components, just like charts.
 - Charts that check `.Capabilities.APIVersions` see the CRDs of the other
