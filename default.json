@@ -7,7 +7,7 @@
       "fileFormat": "yaml",
       "managerFilePatterns": ["/(^|/)kubermp\\.ya?ml$/"],
       "matchStrings": [
-        "$append(components.*.helm, clusters.*.components.*.helm)[repo and version].{ 'depName': chart, 'currentValue': version, 'datasource': $substring(repo, 0, 6) = 'oci://' ? 'docker' : 'helm', 'packageName': $substring(repo, 0, 6) = 'oci://' ? $substringAfter(repo, 'oci://') & '/' & chart : chart, 'registryUrl': $substring(repo, 0, 6) = 'oci://' ? undefined : repo }"
+        "$append(components.*.helm, clusters.*.components.*.helm)[repo and chart and version].{ 'depName': chart, 'currentValue': version, 'datasource': $substring(repo, 0, 6) = 'oci://' ? 'docker' : 'helm', 'packageName': $substring(repo, 0, 6) = 'oci://' ? $substringAfter(repo, 'oci://') & '/' & chart : chart, 'registryUrl': $substring(repo, 0, 6) = 'oci://' ? undefined : repo }"
       ]
     }
   ]

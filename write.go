@@ -16,10 +16,10 @@ import (
 	"github.com/guettli/kubenorm/normalize"
 )
 
-// staleDirs returns the directories below outDir that kubermp wrote, but
-// that are no longer in the config: components of the rendered clusters
-// and, if all clusters are rendered, clusters. A directory with a file
-// that kubermp did not write belongs to the user and is not stale.
+// staleDirs returns the directories below outDir that are no longer in the
+// config and contain files that kubermp wrote: components of the rendered
+// clusters and, if all clusters are rendered, clusters. A directory without
+// such files belongs to the user and is not stale.
 func staleDirs(outDir string, cfg *Config, clusters []string, allClusters bool) ([]string, error) {
 	var stale []string
 
@@ -30,7 +30,7 @@ func staleDirs(outDir string, cfg *Config, clusters []string, allClusters bool) 
 		}
 
 		for _, d := range dirs {
-			if _, ok := cfg.Clusters[d]; !ok && writtenByKubermp(filepath.Join(outDir, d)) {
+			if _, ok := cfg.Clusters[d]; !ok && hasKubermpFile(filepath.Join(outDir, d)) {
 				stale = append(stale, d)
 			}
 		}
@@ -48,7 +48,7 @@ func staleDirs(outDir string, cfg *Config, clusters []string, allClusters bool) 
 		}
 
 		for _, d := range dirs {
-			if _, ok := components[d]; !ok && writtenByKubermp(filepath.Join(outDir, cluster, d)) {
+			if _, ok := components[d]; !ok && hasKubermpFile(filepath.Join(outDir, cluster, d)) {
 				stale = append(stale, filepath.Join(cluster, d))
 			}
 		}
@@ -173,8 +173,8 @@ func removeLeftovers(outDir string) {
 
 // checkRenderedByKubermp protects files that kubermp did not write: every
 // file in the directories that a render replaces or removes must be a
-// *.yaml file with the header of kubermp.
-func checkRenderedByKubermp(outDir string, dirs []string) error {
+// *.yaml file with the header of kubermp. verb is "replace" or "remove".
+func checkRenderedByKubermp(outDir, verb string, dirs []string) error {
 	for _, d := range dirs {
 		dir := filepath.Join(outDir, d)
 		root := os.DirFS(dir)
@@ -185,7 +185,7 @@ func checkRenderedByKubermp(outDir string, dirs []string) error {
 			}
 
 			if !isKubermpFile(root, p, e) {
-				return fmt.Errorf("refusing to replace %s: %s was not written by kubermp, or was edited; delete it, or move it to a directory that is not a cluster or component", d, filepath.Join(d, p))
+				return fmt.Errorf("refusing to %s %s: %s is not a *.yaml file with the kubermp header; delete it, or move it out of the cluster and component directories", verb, d, filepath.Join(d, p))
 			}
 
 			return nil
@@ -204,30 +204,26 @@ const dsStore = ".DS_Store"
 // yamlExt is the extension of the files kubenorm writes.
 const yamlExt = ".yaml"
 
-// writtenByKubermp reports whether dir contains files, all written by
-// kubermp.
-func writtenByKubermp(dir string) bool {
+// hasKubermpFile reports whether kubermp wrote a file below dir.
+func hasKubermpFile(dir string) bool {
 	root := os.DirFS(dir)
 	found := false
 
-	err := fs.WalkDir(root, ".", func(p string, e fs.DirEntry, err error) error {
-		if err != nil || e.IsDir() || e.Name() == dsStore {
+	_ = fs.WalkDir(root, ".", func(p string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() {
 			return err
 		}
 
-		if !isKubermpFile(root, p, e) {
-			return errNotKubermp
+		found = isKubermpFile(root, p, e)
+		if found {
+			return fs.SkipAll
 		}
-
-		found = true
 
 		return nil
 	})
 
-	return err == nil && found
+	return found
 }
-
-var errNotKubermp = errors.New("not written by kubermp")
 
 func isKubermpFile(root fs.FS, name string, e fs.DirEntry) bool {
 	return e.Type().IsRegular() && filepath.Ext(name) == yamlExt && hasHeader(root, name)

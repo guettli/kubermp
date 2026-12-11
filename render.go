@@ -117,16 +117,27 @@ func renderAll(ctx context.Context, opts renderOptions) error {
 	}
 
 	if opts.check {
-		// A file without the header shows up as changed.
+		// A file without the header shows up as changed or stale.
 		return check(r.outDir, result, stale, opts.stderr)
 	}
 
-	err = checkRenderedByKubermp(r.outDir, append(slices.Sorted(maps.Keys(result)), stale...))
+	err = checkOwnFiles(r.outDir, result, stale)
 	if err != nil {
 		return err
 	}
 
 	return write(r.outDir, result, stale)
+}
+
+// checkOwnFiles refuses to replace or remove a directory with a file that
+// kubermp did not write.
+func checkOwnFiles(outDir string, result map[string]normalize.Rendered, stale []string) error {
+	err := checkRenderedByKubermp(outDir, "replace", slices.Sorted(maps.Keys(result)))
+	if err != nil {
+		return err
+	}
+
+	return checkRenderedByKubermp(outDir, "remove", stale)
 }
 
 func selectClusters(cfg *Config, names []string) ([]string, error) {
@@ -255,7 +266,7 @@ func (r *renderer) renderUnits(ctx context.Context, todo []*unit, crds map[strin
 				kubeVersion: c.KubeVersion,
 				apiVersions: apiVersions,
 				charts:      r.charts,
-				warn:        r.warn,
+				log:         r.log,
 			}
 
 			out, err := renderSources(ctx, env, u.component)
@@ -273,7 +284,7 @@ func (r *renderer) renderUnits(ctx context.Context, todo []*unit, crds map[strin
 			u.rendered = true
 
 			if r.verbose {
-				r.warn(u.cluster+"/"+u.name, fmt.Sprintf("rendered %d resources in %.1fs (round %d)", len(raw), time.Since(start).Seconds(), round))
+				r.log(u.cluster+"/"+u.name, fmt.Sprintf("rendered %d resources in %.1fs (round %d)", len(raw), time.Since(start).Seconds(), round))
 			}
 
 			return nil
@@ -283,8 +294,8 @@ func (r *renderer) renderUnits(ctx context.Context, todo []*unit, crds map[strin
 	return g.Wait() //nolint:wrapcheck // the errors carry cluster and component
 }
 
-// warn writes the stderr of a successful command, prefixed with its unit.
-func (r *renderer) warn(prefix, msg string) {
+// log writes msg to stderr, every line prefixed with CLUSTER/COMPONENT.
+func (r *renderer) log(prefix, msg string) {
 	r.stderrMu.Lock()
 	defer r.stderrMu.Unlock()
 
@@ -423,7 +434,7 @@ func (r *renderer) reportSkipped(u *unit, skipped []normalize.Skipped) error {
 		}
 
 		if r.verbose {
-			r.warn(u.cluster+"/"+u.name, "skipped "+res.RelPath()+": "+s.String())
+			r.log(u.cluster+"/"+u.name, "skipped "+res.RelPath()+": "+s.String())
 		}
 	}
 

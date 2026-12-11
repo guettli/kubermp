@@ -17,7 +17,7 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
-// unitEnv describes the unit that a source is rendered for.
+// unitEnv describes the cluster and component that a source is rendered for.
 type unitEnv struct {
 	baseDir     string // absolute directory of the config file
 	cluster     string
@@ -25,8 +25,8 @@ type unitEnv struct {
 	kubeVersion string
 	apiVersions []string
 	charts      *chartCache
-	// warn receives the stderr of successful commands.
-	warn func(prefix, msg string)
+	// log receives the stderr of successful commands.
+	log func(prefix, msg string)
 }
 
 // renderSources renders all sources of a component, concatenated as one
@@ -321,7 +321,7 @@ func joinDocuments(docs [][]byte) []byte {
 }
 
 // runCommand runs a command in the directory of the config file and
-// returns its stdout. The environment tells a script which unit it renders.
+// returns its stdout. The environment tells a script which cluster and component it renders.
 func runCommand(ctx context.Context, env unitEnv, c Component, stdin []byte, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = env.baseDir
@@ -353,8 +353,8 @@ func runCommand(ctx context.Context, env unitEnv, c Component, stdin []byte, nam
 		return nil, fmt.Errorf("%s: %w\n%s", quoteCommand(name, shortArgs(args)), err, strings.TrimSpace(stderr.String()))
 	}
 
-	if stderr.Len() > 0 && env.warn != nil {
-		env.warn(env.cluster+"/"+env.component, stderr.String())
+	if stderr.Len() > 0 && env.log != nil {
+		env.log(env.cluster+"/"+env.component, stderr.String())
 	}
 
 	return stdout.Bytes(), nil

@@ -598,3 +598,36 @@ func TestRender_Robust(t *testing.T) {
 		t.Fatal("leftover was not removed")
 	}
 }
+
+// A component removed from the config, whose directory also holds a file
+// of the user, is not silently left in place.
+func TestRender_RefusesToRemoveMixedStaleDir(t *testing.T) {
+	t.Parallel()
+
+	cfg := copyProject(t)
+	dir := filepath.Dir(cfg)
+
+	code, output := runKubermp(t, "render", "-c", cfg)
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+
+	writeFile(t, filepath.Join(dir, "zz_rendered/a/plain/notes.txt"), "mine\n")
+
+	data, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeFile(t, cfg, strings.Replace(string(data), "      plain: {}\n", "", 1))
+
+	code, output = runKubermp(t, "render", "-c", cfg, "--check")
+	if code != 1 || !strings.Contains(output, "stale: a/plain/") {
+		t.Fatalf("check: exit %d: %s", code, output)
+	}
+
+	code, output = runKubermp(t, "render", "-c", cfg)
+	if code != 2 || !strings.Contains(output, "refusing to remove a/plain: a/plain/notes.txt") {
+		t.Fatalf("exit %d: %s", code, output)
+	}
+}

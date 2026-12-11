@@ -44,7 +44,8 @@ type KubenormConfig struct {
 	// kubenorm.
 	Config []string `yaml:"config,omitempty"`
 
-	// SkipOwned drops resources with an ownerReference.
+	// SkipOwned drops resources with an ownerReference and resources that
+	// Kubernetes creates itself.
 	SkipOwned bool `yaml:"skipOwned,omitempty"`
 }
 
@@ -63,9 +64,9 @@ type Cluster struct {
 	Components map[string]Component `yaml:"components"`
 }
 
-// Component is one unit of rendering. Its sources are rendered, their
-// output is concatenated, piped through PostRender and normalized into its
-// own directory.
+// Component is rendered into its own directory per cluster. Its sources
+// are rendered, their output is concatenated, piped through PostRender and
+// PostRenderKustomize, and normalized.
 type Component struct {
 	// Extends names a top-level component that this one extends, like a
 	// cluster component extends the top-level component of the same name.
