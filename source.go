@@ -27,6 +27,8 @@ type unitEnv struct {
 	charts      *chartCache
 	// log receives the stderr of successful commands.
 	log func(prefix, msg string)
+	// verbose also logs optional values files that do not exist.
+	verbose bool
 }
 
 // renderSources renders all sources of a component, concatenated as one
@@ -124,6 +126,10 @@ func renderHelm(ctx context.Context, env unitEnv, c Component) ([]byte, error) {
 
 		_, err := os.Stat(path)
 		if errors.Is(err, fs.ErrNotExist) {
+			if env.verbose && env.log != nil {
+				env.log(env.cluster+"/"+env.component, "optional values file does not exist: "+v)
+			}
+
 			continue
 		}
 

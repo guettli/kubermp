@@ -29,6 +29,7 @@ const crdDir = "_cluster/apiextensions.k8s.io_CustomResourceDefinition"
 type renderOptions struct {
 	configPath string
 	clusters   []string // empty: all
+	components []string // empty: all
 	jobs       int
 	check      bool
 	diff       bool // with check: print a unified diff to stdout
@@ -46,6 +47,9 @@ type renderer struct {
 	normOpts *normalize.Options
 	charts   *chartCache
 	jobs     *semaphore.Weighted
+	// only lists the components to render; empty: all. The others keep
+	// their last render, and their CRDs come from it.
+	only     []string
 	verbose  bool
 	stderr   io.Writer
 	stderrMu sync.Mutex
@@ -89,6 +93,7 @@ func renderAll(ctx context.Context, opts renderOptions) error {
 		baseDir: filepath.Dir(configPath),
 		charts:  newChartCache(cacheDir),
 		jobs:    semaphore.NewWeighted(int64(opts.jobs)),
+		only:    opts.components,
 		verbose: opts.verbose,
 		stderr:  opts.stderr,
 	}
@@ -103,6 +108,11 @@ func renderAll(ctx context.Context, opts renderOptions) error {
 		return err
 	}
 
+	err = checkComponentNames(cfg, clusters, opts.components)
+	if err != nil {
+		return err
+	}
+
 	r.normOpts, err = r.normalizeOptions()
 	if err != nil {
 		return err
@@ -113,9 +123,13 @@ func renderAll(ctx context.Context, opts renderOptions) error {
 		return err
 	}
 
-	stale, err := staleDirs(r.outDir, cfg, clusters, len(opts.clusters) == 0)
-	if err != nil {
-		return err
+	var stale []string
+
+	if len(r.only) == 0 {
+		stale, err = staleDirs(r.outDir, cfg, clusters, len(opts.clusters) == 0)
+		if err != nil {
+			return err
+		}
 	}
 
 	return finish(r.outDir, result, stale, opts)
@@ -239,14 +253,15 @@ func (r *renderer) renderCluster(ctx context.Context, cluster string) (map[strin
 		return nil, err
 	}
 
-	units := make([]*unit, 0, len(components))
-	for _, name := range slices.Sorted(maps.Keys(components)) {
-		units = append(units, &unit{cluster: cluster, name: name, component: components[name]})
+	units := r.selectUnits(cluster, components)
+	if len(units) == 0 {
+		return map[string]normalize.Rendered{}, nil // none of r.only
 	}
 
 	// Before the first round, the CRDs of the last render tell the API
 	// versions, so usually one round is enough.
 	crds := committedCRDs(filepath.Join(r.outDir, cluster), components)
+	committed := maps.Clone(crds)
 	c := r.cfg.Clusters[cluster]
 
 	for round := 1; ; round++ {
@@ -276,7 +291,63 @@ func (r *renderer) renderCluster(ctx context.Context, cluster string) (map[strin
 		}
 	}
 
+	if len(r.only) > 0 {
+		r.warnNotRendered(cluster, components, committed, crds)
+	}
+
 	return r.normalizeCluster(cluster, units, crds)
+}
+
+// selectUnits returns the units of the components to render.
+func (r *renderer) selectUnits(cluster string, components map[string]Component) []*unit {
+	units := make([]*unit, 0, len(components))
+
+	for _, name := range slices.Sorted(maps.Keys(components)) {
+		if len(r.only) == 0 || slices.Contains(r.only, name) {
+			units = append(units, &unit{cluster: cluster, name: name, component: components[name]})
+		}
+	}
+
+	return units
+}
+
+// checkComponentNames fails if a name of --component is in none of the
+// clusters.
+func checkComponentNames(cfg *Config, clusters, names []string) error {
+	for _, n := range names {
+		found := slices.ContainsFunc(clusters, func(c string) bool {
+			_, ok := cfg.Clusters[c].Components[n]
+			return ok
+		})
+		if !found {
+			return fmt.Errorf("--component: %q is in none of the clusters %s", n, strings.Join(clusters, ", "))
+		}
+	}
+
+	return nil
+}
+
+// warnNotRendered warns, with --component, about the components that were
+// not rendered but should be: they have no render yet, so the others miss
+// their CRDs, or the API versions they see have changed.
+func (r *renderer) warnNotRendered(cluster string, components map[string]Component, before, after map[string][]normalize.Resource) {
+	c := r.cfg.Clusters[cluster]
+
+	for _, name := range slices.Sorted(maps.Keys(components)) {
+		if slices.Contains(r.only, name) {
+			continue
+		}
+
+		_, err := os.Stat(filepath.Join(r.outDir, cluster, name))
+
+		switch {
+		case err != nil:
+			r.log(cluster+"/"+name, "Warning: not rendered yet, so the others do not see its CRDs; render it too")
+		case components[name].usesAPIVersions() &&
+			!slices.Equal(apiVersionsFor(c, before, name), apiVersionsFor(c, after, name)):
+			r.log(cluster+"/"+name, "Warning: the API versions it sees have changed; render it too")
+		}
+	}
 }
 
 func (r *renderer) renderUnits(ctx context.Context, todo []*unit, crds map[string][]normalize.Resource, c Cluster, round int) error {
@@ -301,6 +372,7 @@ func (r *renderer) renderUnits(ctx context.Context, todo []*unit, crds map[strin
 				apiVersions: apiVersions,
 				charts:      r.charts,
 				log:         r.log,
+				verbose:     r.verbose,
 			}
 
 			out, err := renderSources(ctx, env, u.component)
