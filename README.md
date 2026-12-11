@@ -40,6 +40,7 @@ Or download a binary from the
 `kubermp.yaml`:
 
 ```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/guettli/kubermp/main/kubermp.schema.json
 outDir: zz_rendered # the default
 
 components:
@@ -114,6 +115,10 @@ setMetadata:
 ```
 
 ## Config
+
+The first line of the example lets editors with the YAML language server
+(VS Code, Neovim, ...) complete and check `kubermp.yaml` with
+[kubermp.schema.json](kubermp.schema.json).
 
 Top level and clusters:
 

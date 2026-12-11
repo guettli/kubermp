@@ -35,7 +35,7 @@ type Config struct {
 	Components map[string]Component `yaml:"components,omitempty"`
 
 	// Clusters maps the cluster name to its components.
-	Clusters map[string]Cluster `yaml:"clusters"`
+	Clusters map[string]Cluster `jsonschema:"required" yaml:"clusters"`
 }
 
 // KubenormConfig holds the options of kubenorm.
@@ -60,8 +60,8 @@ type Cluster struct {
 	APIVersions []string `yaml:"apiVersions,omitempty"`
 
 	// Components maps the name of a component to its settings. An entry
-	// with the name of a top-level component extends it, see merge.
-	Components map[string]Component `yaml:"components"`
+	// with the name of a top-level component extends it.
+	Components map[string]Component `jsonschema:"required" yaml:"components"`
 }
 
 // Component is rendered into its own directory per cluster. Its sources
@@ -76,10 +76,20 @@ type Component struct {
 	// namespaced resources without namespace.
 	Namespace string `yaml:"namespace,omitempty"`
 
-	Helm      *HelmSource `yaml:"helm,omitempty"`
-	Kustomize string      `yaml:"kustomize,omitempty"`
-	Manifests []string    `yaml:"manifests,omitempty"`
-	Command   []string    `yaml:"command,omitempty"`
+	// Helm renders a chart with helm template.
+	Helm *HelmSource `yaml:"helm,omitempty"`
+
+	// Kustomize is a directory for kustomize build.
+	Kustomize string `yaml:"kustomize,omitempty"`
+
+	// Manifests are static YAML files and directories (recursive, *.yaml
+	// and *.yml).
+	Manifests []string `yaml:"manifests,omitempty"`
+
+	// Command writes YAML to stdout. It runs in the directory of the
+	// config file and gets KUBERMP_CLUSTER, KUBERMP_COMPONENT, ... in the
+	// environment.
+	Command []string `yaml:"command,omitempty"`
 
 	// PostRender is a command that reads the rendered YAML on stdin and
 	// writes the changed YAML to stdout.
@@ -96,13 +106,19 @@ type Component struct {
 type HelmSource struct {
 	// Repo is the URL of a chart repository, or oci://registry/path. Empty:
 	// Chart is a local directory or .tgz.
-	Repo    string `yaml:"repo,omitempty"`
-	Chart   string `yaml:"chart,omitempty"`
+	Repo string `yaml:"repo,omitempty"`
+
+	// Chart is the chart name, or a local path if Repo is empty.
+	Chart string `yaml:"chart,omitempty"`
+
+	// Version is the exact chart version; required with Repo, not allowed
+	// without.
 	Version string `yaml:"version,omitempty"`
 
 	// Release defaults to the name of the component.
 	Release string `yaml:"release,omitempty"`
 
+	// Values are values files.
 	Values []string `yaml:"values,omitempty"`
 
 	// OptionalValues are passed after Values, if the file exists.

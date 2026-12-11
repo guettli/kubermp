@@ -1,3 +1,4 @@
+# yaml-language-server: $schema=../../kubermp.schema.json
 components:
   # A CRD, rendered from static YAML.
   operator:

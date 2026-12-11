@@ -1,0 +1,182 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/guettli/kubermp/main/kubermp.schema.json",
+  "$ref": "#/$defs/Config",
+  "$defs": {
+    "Cluster": {
+      "properties": {
+        "kubeVersion": {
+          "type": "string",
+          "description": "KubeVersion is passed to helm template --kube-version."
+        },
+        "apiVersions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "APIVersions are passed to helm template --api-versions, in addition to\nthe API versions of the rendered CRDs. Use it for APIs that no\nrendered CRD provides (aggregated APIs, CRDs installed by others)."
+        },
+        "components": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Component"
+          },
+          "type": "object",
+          "description": "Components maps the name of a component to its settings. An entry\nwith the name of a top-level component extends it."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "components"
+      ],
+      "description": "Cluster is one target cluster."
+    },
+    "Component": {
+      "properties": {
+        "extends": {
+          "type": "string",
+          "description": "Extends names a top-level component that this one extends, like a\ncluster component extends the top-level component of the same name."
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Namespace is passed to helm template --namespace and set on\nnamespaced resources without namespace."
+        },
+        "helm": {
+          "$ref": "#/$defs/HelmSource",
+          "description": "Helm renders a chart with helm template."
+        },
+        "kustomize": {
+          "type": "string",
+          "description": "Kustomize is a directory for kustomize build."
+        },
+        "manifests": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Manifests are static YAML files and directories (recursive, *.yaml\nand *.yml)."
+        },
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Command writes YAML to stdout. It runs in the directory of the\nconfig file and gets KUBERMP_CLUSTER, KUBERMP_COMPONENT, ... in the\nenvironment."
+        },
+        "postRender": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "PostRender is a command that reads the rendered YAML on stdin and\nwrites the changed YAML to stdout."
+        },
+        "postRenderKustomize": {
+          "type": "string",
+          "description": "PostRenderKustomize is a kustomization file without resources:\nkubermp adds the rendered YAML as its resource and runs kustomize\nbuild, for patches that a chart has no value for. Runs after\nPostRender."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Component is rendered into its own directory per cluster."
+    },
+    "Config": {
+      "properties": {
+        "outDir": {
+          "type": "string",
+          "description": "OutDir receives one directory per cluster, relative to the config file."
+        },
+        "allowSecrets": {
+          "type": "boolean",
+          "description": "AllowSecrets allows core/v1 Secrets in the output. They hold\ncredentials, which do not belong in git."
+        },
+        "kubenorm": {
+          "$ref": "#/$defs/KubenormConfig",
+          "description": "Kubenorm holds the options of the normalization."
+        },
+        "components": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Component"
+          },
+          "type": "object",
+          "description": "Components can be used by several clusters."
+        },
+        "clusters": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Cluster"
+          },
+          "type": "object",
+          "description": "Clusters maps the cluster name to its components."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "clusters"
+      ],
+      "description": "Config is the content of kubermp.yaml."
+    },
+    "HelmSource": {
+      "properties": {
+        "repo": {
+          "type": "string",
+          "description": "Repo is the URL of a chart repository, or oci://registry/path. Empty:\nChart is a local directory or .tgz."
+        },
+        "chart": {
+          "type": "string",
+          "description": "Chart is the chart name, or a local path if Repo is empty."
+        },
+        "version": {
+          "type": "string",
+          "description": "Version is the exact chart version; required with Repo, not allowed\nwithout."
+        },
+        "release": {
+          "type": "string",
+          "description": "Release defaults to the name of the component."
+        },
+        "values": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Values are values files."
+        },
+        "optionalValues": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "OptionalValues are passed after Values, if the file exists."
+        },
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Args are passed to helm template, e.g. [\"--include-crds\"]."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "HelmSource renders a Helm chart with helm template."
+    },
+    "KubenormConfig": {
+      "properties": {
+        "config": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Config are kubenorm config files, merged with the common config of\nkubenorm."
+        },
+        "skipOwned": {
+          "type": "boolean",
+          "description": "SkipOwned drops resources with an ownerReference and resources that\nKubernetes creates itself."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "KubenormConfig holds the options of kubenorm."
+    }
+  },
+  "title": "kubermp.yaml"
+}
