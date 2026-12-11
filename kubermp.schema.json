@@ -1,0 +1,205 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/guettli/kubermp/main/kubermp.schema.json",
+  "$ref": "#/$defs/Config",
+  "$defs": {
+    "Cluster": {
+      "properties": {
+        "kubeVersion": {
+          "type": "string",
+          "description": "Passed to helm template --kube-version. Quote it: \"1.34.0\"."
+        },
+        "apiVersions": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Passed to helm template --api-versions, in addition to the API versions of the rendered CRDs. For APIs that no rendered CRD provides (aggregated APIs, CRDs installed by others)."
+        },
+        "components": {
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Component"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "propertyNames": {
+            "pattern": "^[a-z0-9]([-a-z0-9._]*[a-z0-9])?$"
+          },
+          "type": "object",
+          "minProperties": 1,
+          "description": "The components of the cluster, by name. An entry with the name of a top-level component extends it; an empty entry uses it as it is."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "components"
+      ],
+      "description": "Cluster is one target cluster."
+    },
+    "Component": {
+      "properties": {
+        "extends": {
+          "type": "string",
+          "description": "Name of a top-level component that this one extends: helm values, optionalValues and args are appended, other fields replace it."
+        },
+        "namespace": {
+          "type": "string",
+          "description": "Passed to helm template --namespace, and set on namespaced resources without namespace."
+        },
+        "helm": {
+          "$ref": "#/$defs/HelmSource",
+          "description": "Render a chart with helm template."
+        },
+        "kustomize": {
+          "type": "string",
+          "description": "Directory for kustomize build."
+        },
+        "manifests": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Static YAML files and directories (recursive, *.yaml and *.yml)."
+        },
+        "command": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "minItems": 1,
+          "description": "Command that writes YAML to stdout. It runs in the directory of the config file and gets KUBERMP_CLUSTER, KUBERMP_COMPONENT, ... in the environment."
+        },
+        "postRender": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "minItems": 1,
+          "description": "Command that reads the rendered YAML on stdin and writes the changed YAML to stdout."
+        },
+        "postRenderKustomize": {
+          "type": "string",
+          "description": "Kustomization file without resources, e.g. with patches: kubermp adds the rendered YAML as its resource and runs kustomize build in a copy of the file's directory. Runs after postRender."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "Component is rendered into its own directory per cluster."
+    },
+    "Config": {
+      "properties": {
+        "outDir": {
+          "type": "string",
+          "description": "Directory for the output, one subdirectory per cluster, relative to the config file. Default: zz_rendered.",
+          "default": "zz_rendered"
+        },
+        "allowSecrets": {
+          "type": "boolean",
+          "description": "Allow core/v1 Secrets in the output. They hold credentials, which do not belong in git."
+        },
+        "kubenorm": {
+          "$ref": "#/$defs/KubenormConfig",
+          "description": "Options of the normalization with kubenorm."
+        },
+        "components": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Component"
+          },
+          "propertyNames": {
+            "pattern": "^[a-z0-9]([-a-z0-9._]*[a-z0-9])?$"
+          },
+          "type": "object",
+          "description": "Components that clusters can use. A cluster renders only the components it lists."
+        },
+        "clusters": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Cluster"
+          },
+          "propertyNames": {
+            "pattern": "^[a-z0-9]([-a-z0-9._]*[a-z0-9])?$"
+          },
+          "type": "object",
+          "minProperties": 1,
+          "description": "The clusters, by name. Each gets a directory in outDir."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "required": [
+        "clusters"
+      ],
+      "description": "Config is the content of kubermp.yaml."
+    },
+    "HelmSource": {
+      "properties": {
+        "repo": {
+          "type": "string",
+          "pattern": "^(https?|oci)://",
+          "description": "URL of a chart repository (https://, http://) or oci://registry/path. Empty: chart is a local directory or .tgz."
+        },
+        "chart": {
+          "type": "string",
+          "description": "Chart name, or a local path if repo is empty."
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^v?[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?(\\+[0-9A-Za-z.-]+)?$",
+          "description": "Exact chart version like 1.2.3; required with repo, not allowed without."
+        },
+        "release": {
+          "type": "string",
+          "description": "Release name. Default: the name of the component."
+        },
+        "values": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Values files."
+        },
+        "optionalValues": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "Values files, passed after values, skipped if they do not exist."
+        },
+        "args": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "More arguments for helm template, e.g. [--include-crds]."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "HelmSource renders a Helm chart with helm template."
+    },
+    "KubenormConfig": {
+      "properties": {
+        "config": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "description": "kubenorm config files, merged with the common config of kubenorm."
+        },
+        "skipOwned": {
+          "type": "boolean",
+          "description": "Drop resources with an ownerReference and resources that Kubernetes creates itself."
+        }
+      },
+      "additionalProperties": false,
+      "type": "object",
+      "description": "KubenormConfig holds the options of kubenorm."
+    }
+  },
+  "title": "kubermp config"
+}
