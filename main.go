@@ -60,7 +60,7 @@ Exit codes: 0 ok, 1 render --check found differences, 2 error.`,
 		SilenceErrors: true,
 	}
 
-	root.AddCommand(buildRenderCmd(), buildVersionCmd())
+	root.AddCommand(buildRenderCmd(), buildConfigCmd(), buildVersionCmd())
 
 	return root
 }

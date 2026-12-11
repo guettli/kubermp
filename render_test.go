@@ -42,7 +42,7 @@ func runKubermp(t *testing.T, args ...string) (int, string) {
 
 	var stdout, stderr bytes.Buffer
 
-	if !slices.Contains(args, "--cache-dir") {
+	if args[0] == "render" && !slices.Contains(args, "--cache-dir") {
 		args = append(args, "--cache-dir", t.TempDir())
 	}
 

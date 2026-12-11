@@ -153,6 +153,7 @@ or the one named by `extends`: `helm.values`, `helm.optionalValues` and
 `helm.args` are appended, other fields replace the top-level value, and a
 source of another type is added. With `extends`, one chart can be used
 several times in a cluster, for example with another `helm.release`.
+`kubermp config` prints the components of each cluster after merging.
 
 Paths are relative to the config file, and commands run in its directory.
 `$(cluster)` in a path, argument, `namespace` or `helm.release` is replaced
@@ -246,6 +247,9 @@ Renovate branch, for example with a CI job that runs `kubermp render` and
 commits the result.
 
 ## Usage
+
+`kubermp config [-c FILE] [--cluster X]` prints the config with the
+components of each cluster after merging, see [Config](#config).
 
 Exit codes: 0 ok, 1 `render --check` found differences, 2 error.
 
