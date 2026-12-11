@@ -1,0 +1,52 @@
+// Renovate config. Renovate runs self-hosted from guettli/gitops
+// (.github/workflows/renovate.yml, job renovate-kubermp), in a job of its own
+// with an empty command allowlist: no postUpgradeTasks.
+//
+// Own modules (github.com/guettli/kubenorm, ...): as soon as released,
+// automerged when CI is green. A merge to main releases kubermp, so a
+// kubenorm fix reaches kubermp within about an hour (the workflow runs
+// hourly).
+//
+// Everything else: weekly, grouped, 14 days after a release, no automerge.
+// Coverage: Go modules (go.mod), GitHub Actions (pinned by commit SHA) and
+// the mise tools (mise.toml).
+{
+  $schema: "https://docs.renovatebot.com/renovate-schema.json",
+  extends: ["config:recommended", "helpers:pinGitHubActionDigests"],
+  timezone: "Europe/Berlin",
+  schedule: ["before 6am on monday"],
+  minimumReleaseAge: "14 days",
+  prConcurrentLimit: 5,
+  postUpdateOptions: ["gomodTidy"],
+  packageRules: [
+    {
+      matchManagers: ["gomod"],
+      matchPackageNames: ["golang.org/x/**"],
+      groupName: "golang.org/x",
+    },
+    {
+      matchManagers: ["gomod"],
+      matchPackageNames: ["k8s.io/**", "sigs.k8s.io/**"],
+      groupName: "kubernetes",
+    },
+    {
+      matchManagers: ["github-actions"],
+      groupName: "actions",
+    },
+    {
+      matchManagers: ["mise"],
+      groupName: "tools",
+    },
+    {
+      // Own modules: no waiting, no schedule, automerge (needs green CI).
+      matchManagers: ["gomod"],
+      matchPackageNames: ["github.com/guettli/**"],
+      groupName: null,
+      schedule: ["at any time"],
+      minimumReleaseAge: null,
+      automerge: true,
+      automergeType: "pr",
+      platformAutomerge: false,
+    },
+  ],
+}
