@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Renders a ConfigMap that names the cluster: scripts get the unit in the
-# environment.
+# Renders a ConfigMap that names the cluster: scripts get the cluster and
+# component in the environment.
 set -euo pipefail
 cat <<YAML
 apiVersion: v1

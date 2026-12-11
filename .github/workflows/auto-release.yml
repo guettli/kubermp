@@ -1,7 +1,7 @@
 name: Auto Release
 
 # Releases a commit of main only after CI passed for it, so a failing check
-# (tests, API compatibility) blocks the release, and no release tag exists
+# (prek hooks: tests, lint, README) blocks the release, and no release tag exists
 # while CI checks the commit.
 on:
   workflow_run:

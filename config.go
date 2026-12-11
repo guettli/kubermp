@@ -44,7 +44,8 @@ type KubenormConfig struct {
 	// kubenorm.
 	Config []string `yaml:"config,omitempty"`
 
-	// SkipOwned drops resources with an ownerReference.
+	// SkipOwned drops resources with an ownerReference and resources that
+	// Kubernetes creates itself.
 	SkipOwned bool `yaml:"skipOwned,omitempty"`
 }
 
@@ -63,9 +64,9 @@ type Cluster struct {
 	Components map[string]Component `yaml:"components"`
 }
 
-// Component is one unit of rendering. Its sources are rendered, their
-// output is concatenated, piped through PostRender and normalized into its
-// own directory.
+// Component is rendered into its own directory per cluster. Its sources
+// are rendered, their output is concatenated, piped through PostRender and
+// PostRenderKustomize, and normalized.
 type Component struct {
 	// Extends names a top-level component that this one extends, like a
 	// cluster component extends the top-level component of the same name.
@@ -287,8 +288,8 @@ func (c *Config) resolve(name string, comp Component) (Component, error) {
 	}
 }
 
-// merge returns base, extended by override: helm values and args are
-// appended, other fields replace those of base. Sources of both are kept,
+// merge returns base, extended by override: helm values, optionalValues
+// and args are appended, other fields replace those of base. Sources of both are kept,
 // so an override that adds a source type renders both.
 func merge(base, override Component) Component {
 	m := base

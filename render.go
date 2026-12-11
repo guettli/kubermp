@@ -116,17 +116,55 @@ func renderAll(ctx context.Context, opts renderOptions) error {
 		return err
 	}
 
+	return finish(r.outDir, result, stale, opts)
+}
+
+// finish writes the result, or with --check compares it with outDir.
+func finish(outDir string, result map[string]normalize.Rendered, stale []string, opts renderOptions) error {
+	err := checkOwnFiles(outDir, result, stale)
+
 	if opts.check {
-		// A file without the header shows up as changed.
-		return check(r.outDir, result, stale, opts.stderr)
+		// --check lists the files anyway; say why render would fail.
+		if err != nil {
+			fmt.Fprintf(opts.stderr, "Note: render would fail: %v\n", err)
+		}
+
+		return check(outDir, result, stale, opts.stderr)
 	}
 
-	err = checkRenderedByKubermp(r.outDir, append(slices.Sorted(maps.Keys(result)), stale...))
 	if err != nil {
 		return err
 	}
 
-	return write(r.outDir, result, stale)
+	return write(outDir, result, stale)
+}
+
+// checkOwnFiles refuses to replace or remove a directory with a file that
+// kubermp did not write.
+func checkOwnFiles(outDir string, result map[string]normalize.Rendered, stale []string) error {
+	for _, d := range slices.Sorted(maps.Keys(result)) {
+		f, err := foreignFile(outDir, d, result[d])
+		if err != nil {
+			return err
+		}
+
+		if f != "" {
+			return fmt.Errorf("refusing to replace %s: %s was not written by kubermp; delete it, or move it out of the cluster and component directories", d, f)
+		}
+	}
+
+	for _, d := range stale {
+		f, err := foreignFile(outDir, d, nil)
+		if err != nil {
+			return err
+		}
+
+		if f != "" {
+			return fmt.Errorf("refusing to remove %s: it is no longer in the config, but %s was not written by kubermp; delete it, or delete the kubermp files in %s to keep the directory", d, f, d)
+		}
+	}
+
+	return nil
 }
 
 func selectClusters(cfg *Config, names []string) ([]string, error) {
@@ -255,7 +293,7 @@ func (r *renderer) renderUnits(ctx context.Context, todo []*unit, crds map[strin
 				kubeVersion: c.KubeVersion,
 				apiVersions: apiVersions,
 				charts:      r.charts,
-				warn:        r.warn,
+				log:         r.log,
 			}
 
 			out, err := renderSources(ctx, env, u.component)
@@ -273,7 +311,7 @@ func (r *renderer) renderUnits(ctx context.Context, todo []*unit, crds map[strin
 			u.rendered = true
 
 			if r.verbose {
-				r.warn(u.cluster+"/"+u.name, fmt.Sprintf("rendered %d resources in %.1fs (round %d)", len(raw), time.Since(start).Seconds(), round))
+				r.log(u.cluster+"/"+u.name, fmt.Sprintf("rendered %d resources in %.1fs (round %d)", len(raw), time.Since(start).Seconds(), round))
 			}
 
 			return nil
@@ -283,8 +321,8 @@ func (r *renderer) renderUnits(ctx context.Context, todo []*unit, crds map[strin
 	return g.Wait() //nolint:wrapcheck // the errors carry cluster and component
 }
 
-// warn writes the stderr of a successful command, prefixed with its unit.
-func (r *renderer) warn(prefix, msg string) {
+// log writes msg to stderr, every line prefixed with CLUSTER/COMPONENT.
+func (r *renderer) log(prefix, msg string) {
 	r.stderrMu.Lock()
 	defer r.stderrMu.Unlock()
 
@@ -423,7 +461,7 @@ func (r *renderer) reportSkipped(u *unit, skipped []normalize.Skipped) error {
 		}
 
 		if r.verbose {
-			r.warn(u.cluster+"/"+u.name, "skipped "+res.RelPath()+": "+s.String())
+			r.log(u.cluster+"/"+u.name, "skipped "+res.RelPath()+": "+s.String())
 		}
 	}
 
