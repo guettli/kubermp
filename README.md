@@ -1,14 +1,10 @@
 # kubermp: Kubernetes Rendered Manifests Pattern
 
-> [!IMPORTANT]
-> kubermp is archived and no longer developed. A plain bash script plus
-> [kubenorm](https://github.com/guettli/kubenorm) does the same with less
-> to learn: every `helm template` call is visible, and special cases are a
-> few lines of bash instead of a config option. Start from
+> [!WARNING]
+> kubermp is archived and no longer developed. Use a script like
 > [examples/rmp/render.sh](https://github.com/guettli/kubenorm/blob/main/examples/rmp/render.sh)
-> and the section
-> [Rendered Manifests Pattern](https://github.com/guettli/kubenorm#rendered-manifests-pattern)
-> of the kubenorm README.
+> with [kubenorm](https://github.com/guettli/kubenorm) instead, see
+> [Rendered Manifests Pattern](https://github.com/guettli/kubenorm#rendered-manifests-pattern).
 
 kubermp renders Helm charts, kustomizations, static YAML and the output of
 your own scripts into plain YAML files, one file per resource. You commit
@@ -35,6 +31,8 @@ result with [kubenorm](https://github.com/guettli/kubenorm).
 - Components render in parallel, and every chart version is downloaded once.
 
 ## Install
+
+kubermp is archived, see the note at the top.
 
 With [mise](https://mise.jdx.dev), together with helm and kustomize:
 
